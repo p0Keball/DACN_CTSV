@@ -12,11 +12,24 @@ const mammoth = require('mammoth');
 const XLSX = require('xlsx');
 
 const app = express();
-app.use(cors());
+
+// CORS: chỉ cho origin thật của frontend (Vite dev + origin khai báo khi deploy).
+// Trước đây cors() mở "*" nên bất kỳ site lạ nào cũng đọc được dữ liệu SV.
+const CORS_ORIGINS = String(process.env.CORS_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+app.use(cors({
+  origin: (origin, cb) => {
+    // Không có Origin (curl/Postman/cùng host) → cho qua; có Origin thì phải nằm trong danh sách.
+    if (!origin || CORS_ORIGINS.includes(origin)) return cb(null, true);
+    return cb(new Error(`Origin không được phép: ${origin}`));
+  },
+}));
 app.use(express.json());
 
 // === ĐĂNG NHẬP ADMIN (Gói 7: 1 tài khoản duy nhất, không đăng ký) ===
-// GET mở để xem/báo cáo; mọi POST/PUT/PATCH/DELETE đều cần Bearer token.
+// MỌI /api đều cần Bearer token, chỉ riêng POST /auth/login là mở.
 const requireAuth = (req, res, next) => {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ success: false, message: 'Chưa đăng nhập' });
@@ -28,19 +41,52 @@ const requireAuth = (req, res, next) => {
   }
 };
 app.use('/api', (req, res, next) => {
-  if (req.method === 'GET' || req.path === '/auth/login') return next();
+  // Bỏ "/" cuối (vd "/api/auth/login/") để không rơi nhầm vào requireAuth → 401.
+  const pathName = req.path.replace(/\/+$/, '') || '/';
+  if (req.method === 'POST' && pathName === '/auth/login') return next();
   return requireAuth(req, res, next);
 });
 
+// Chặn dò mật khẩu: tối đa 8 lần sai / 15 phút cho mỗi cặp IP + tài khoản.
+// Đăng nhập thành công thì xóa bộ đếm. Không cần thêm thư viện.
+const LOGIN_MAX_ATTEMPTS = Number(process.env.LOGIN_MAX_ATTEMPTS || 8);
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const loginAttempts = new Map();
+const loginKey = (req, username) => `${req.ip || 'unknown'}|${String(username || '').trim().toLowerCase()}`;
+const getLoginAttempt = (key) => {
+  const rec = loginAttempts.get(key);
+  if (!rec) return null;
+  if (Date.now() - rec.first > LOGIN_WINDOW_MS) { loginAttempts.delete(key); return null; }
+  return rec;
+};
+
 app.post('/api/auth/login', async (req, res) => {
-  const { username, password } = req.body;
+  const username = String(req.body?.username ?? '').trim();
+  const password = String(req.body?.password ?? '');
   if (!username || !password) return res.status(400).json({ success: false, message: 'Thiếu tên đăng nhập hoặc mật khẩu' });
+  const key = loginKey(req, username);
+  const attempt = getLoginAttempt(key);
+  if (attempt && attempt.count >= LOGIN_MAX_ATTEMPTS) {
+    const mins = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (Date.now() - attempt.first)) / 60000));
+    return res.status(429).json({ success: false, message: `Sai mật khẩu quá nhiều lần — thử lại sau ${mins} phút` });
+  }
   try {
-    const result = await pool.query('SELECT * FROM users WHERE username = $1', [username]);
+    // So khớp không phân biệt hoa/thường để "Admin" / "admin " vẫn đăng nhập được.
+    const result = await pool.query('SELECT * FROM users WHERE lower(username) = lower($1) LIMIT 1', [username]);
     const user = result.rows[0];
     if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-      return res.status(401).json({ success: false, message: 'Sai tên đăng nhập hoặc mật khẩu' });
+      const rec = attempt || { count: 0, first: Date.now() };
+      rec.count += 1;
+      loginAttempts.set(key, rec);
+      const left = Math.max(0, LOGIN_MAX_ATTEMPTS - rec.count);
+      return res.status(401).json({
+        success: false,
+        message: left > 0
+          ? `Sai tên đăng nhập hoặc mật khẩu (còn ${left} lần thử)`
+          : 'Sai tên đăng nhập hoặc mật khẩu quá nhiều lần — tạm khóa 15 phút',
+      });
     }
+    loginAttempts.delete(key);
     const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: '12h' });
     res.json({ success: true, data: { token, username: user.username, role: user.role } });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -96,6 +142,14 @@ const storedNameOf = (url) => {
   catch { return String(url || '').split('/').pop() || ''; }
 };
 const isLocalUpload = (url) => String(url || '').includes('/uploads/');
+// file_url lưu TƯƠNG ĐỐI (/uploads/...) để đổi domain/port không chết link.
+// Chỉ khi đưa vào email mới ghép host hiện tại thành URL tuyệt đối.
+const absoluteFileUrl = (req, url) => {
+  const u = String(url || '');
+  if (!u) return '';
+  if (/^https?:\/\//i.test(u)) return u;
+  return u.startsWith('/') ? `${req.protocol}://${req.get('host')}${u}` : u;
+};
 // Xóa file đĩa nếu không còn dòng task_attachments nào trỏ tới
 const unlinkIfOrphan = async (fileUrl, excludeAttachmentId) => {
   if (!isLocalUpload(fileUrl)) return false;
@@ -110,6 +164,12 @@ const unlinkIfOrphan = async (fileUrl, excludeAttachmentId) => {
   try { fs.unlinkSync(path.join(uploadDir, name)); return true; }
   catch { return false; }
 };
+// Đánh dấu file còn trên đĩa hay không để UI cảnh báo, thay vì để người dùng bấm ra 404.
+const withFileHealth = (rows) => rows.map((r) => {
+  if (!isLocalUpload(r.file_url)) return { ...r, file_exists: true };
+  const name = storedNameOf(r.file_url);
+  return { ...r, file_exists: !!name && fs.existsSync(path.join(uploadDir, name)) };
+});
 // Tìm file cùng nội dung đã lưu (chống trùng)
 const findByHash = async (hash) => {
   if (!hash) return null;
@@ -149,7 +209,23 @@ app.post('/api/students/sync', async (req, res) => {
       `INSERT INTO classes (class_code, class_name) VALUES ($1, $2) ON CONFLICT (class_code) DO NOTHING`,
       [classId, `Lớp ${classId}`]
     );
-    
+
+    // CTĐT là dữ liệu học vụ do DLU làm chuẩn: chỉ chuẩn hoá (trim + IN HOA),
+    // không chặn mã lạ — chỉ cảnh báo để biết Khoa vừa mở chương trình mới.
+    const normalizeProgram = (code) => {
+      const value = String(code ?? '').trim().toUpperCase();
+      return value || null;
+    };
+    const knownPrograms = new Set(
+      (await pool.query('SELECT DISTINCT study_program_id FROM students WHERE study_program_id IS NOT NULL'))
+        .rows.map(row => row.study_program_id)
+    );
+    const incomingPrograms = new Set(students.map(s => normalizeProgram(s.StudyProgramID)).filter(Boolean));
+    const newPrograms = [...incomingPrograms].filter(code => !knownPrograms.has(code));
+    if (newPrograms.length > 0) {
+      console.warn(`⚠️ Mã CTĐT mới từ DLU (chưa từng có trong DB): ${newPrograms.join(', ')}`);
+    }
+
     const queries = students.map(student => {
       const query = `
         INSERT INTO students (
@@ -167,7 +243,8 @@ app.post('/api/students/sync', async (req, res) => {
           role_id = EXCLUDED.role_id,
           birth_place = EXCLUDED.birth_place,
           permanent_residence = EXCLUDED.permanent_residence,
-          study_program_id = EXCLUDED.study_program_id,
+          -- DLU trả null thì giữ mã cũ, tránh sync xoá mất CTĐT đang có
+          study_program_id = COALESCE(EXCLUDED.study_program_id, students.study_program_id),
           is_in_class = EXCLUDED.is_in_class,
           updated_at = CURRENT_TIMESTAMP;
       `;
@@ -181,7 +258,7 @@ app.post('/api/students/sync', async (req, res) => {
         student.ClassRoleID,
         student.BirthPlace,
         student.PermanentResidence,
-        student.StudyProgramID,
+        normalizeProgram(student.StudyProgramID),
         student.IsInClass
       ];
       return pool.query(query, values);
@@ -256,8 +333,8 @@ app.get('/api/students', async (req, res) => {
         permanent_residence AS "PermanentResidence", 
         study_program_id AS "StudyProgramID", 
         is_in_class AS "IsInClass",
-        email, 
-        phone
+        email AS "Email", 
+        phone AS "Phone"
       FROM students
       ORDER BY class_id, student_id;
     `;
@@ -390,21 +467,23 @@ app.delete('/api/classes/:class_code/email', async (req, res) => {
 
 // === CRUD SINH VIÊN (Thủ công) ===
 app.post('/api/students', async (req, res) => {
-  const { StudentID, FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID } = req.body;
+  const { StudentID, FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID, Email, Phone } = req.body;
   try {
     await pool.query(
-      `INSERT INTO students (student_id, first_name, last_name, class_id, birth_day, gender, role_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [StudentID, FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID || 0]
+      `INSERT INTO students (student_id, first_name, last_name, class_id, birth_day, gender, role_id, email, phone) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [StudentID, FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID || 0, Email || null, Phone || null]
     );
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 app.put('/api/students/:id', async (req, res) => {
-  const { FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID } = req.body;
+  // Chỉ sửa dữ liệu website CTSV sở hữu (họ tên, liên hệ...). CTĐT/nơi sinh/thường trú
+  // là dữ liệu học vụ — đồng bộ từ DLU, không cho ghi đè ở đây.
+  const { FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID, Email, Phone } = req.body;
   try {
     await pool.query(
-      `UPDATE students SET first_name=$1, last_name=$2, class_id=$3, birth_day=$4, gender=$5, role_id=$6 WHERE student_id=$7`,
-      [FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID || 0, req.params.id]
+      `UPDATE students SET first_name=$1, last_name=$2, class_id=$3, birth_day=$4, gender=$5, role_id=$6, email=$7, phone=$8 WHERE student_id=$9`,
+      [FirstName, LastName, ClassStudentID, BirthDay, Gender, ClassRoleID || 0, Email || null, Phone || null, req.params.id]
     );
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -502,7 +581,7 @@ app.delete('/api/tasks/:id', async (req, res) => {
 app.get('/api/tasks/:taskId/attachments', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM task_attachments WHERE task_id = $1', [req.params.taskId]);
-    res.json({ success: true, data: result.rows });
+    res.json({ success: true, data: withFileHealth(result.rows) });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
@@ -561,7 +640,7 @@ app.post('/api/tasks/:taskId/attachments/file', upload.array('files'), async (re
         fileUrl = existingUrl;
         deduped += 1;
       } else {
-        fileUrl = `${req.protocol}://${req.get('host')}/uploads/${encodeURIComponent(file.filename)}`;
+        fileUrl = `/uploads/${encodeURIComponent(file.filename)}`;
       }
       const result = await pool.query(
         'INSERT INTO task_attachments (task_id, file_name, file_url, file_size, file_type, file_hash) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
@@ -682,7 +761,7 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     let attachBytes = 0;
     for (const a of attRes.rows) {
       if ((a.file_type || '') === 'link' || !isLocalUpload(a.file_url)) {
-        if (a.file_url) linkItems.push(`<li><a href="${escHtml(a.file_url)}">${escHtml(a.file_name || a.file_url)}</a></li>`);
+        if (a.file_url) linkItems.push(`<li><a href="${escHtml(absoluteFileUrl(req, a.file_url))}">${escHtml(a.file_name || a.file_url)}</a></li>`);
         continue;
       }
       const name = storedNameOf(a.file_url);
@@ -1052,7 +1131,7 @@ async function syncEofficeAttachments(taskId, doc, req) {
       if (!fileUrl) {
         const safeName = `${Date.now()}-${att.fileName}`;
         fs.writeFileSync(path.join(uploadDir, safeName), buffer);
-        fileUrl = `${req.protocol}://${req.get('host')}/uploads/${encodeURIComponent(safeName)}`;
+        fileUrl = `/uploads/${encodeURIComponent(safeName)}`;
         wroteNew = true;
       }
       await pool.query(
@@ -1246,7 +1325,7 @@ app.get('/api/files/search', async (req, res) => {
        LIMIT 100`,
       params
     );
-    res.json({ success: true, data: result.rows });
+    res.json({ success: true, data: withFileHealth(result.rows) });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 // === BÁO CÁO TỔNG HỢP (Gói 6, chỉ đọc) ===

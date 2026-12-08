@@ -23,7 +23,10 @@ const LoginPage: React.FC = () => {
       message.success(`Chào mừng ${res.data.username}!`);
       navigate('/');
     } catch (e) {
-      message.error((e as Error).message || 'Sai tên đăng nhập hoặc mật khẩu');
+      // Hiện đúng message backend (vd "Sai tên đăng nhập hoặc mật khẩu") thay vì
+      // "Request failed with status code 401" của axios.
+      const err = e as { response?: { data?: { message?: string } }; message?: string };
+      message.error(err.response?.data?.message || (e as Error).message || 'Sai tên đăng nhập hoặc mật khẩu');
     } finally { setLoading(false); }
   };
 

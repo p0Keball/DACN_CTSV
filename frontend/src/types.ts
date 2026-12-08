@@ -33,6 +33,8 @@ export interface Attachment {
   file_name: string;
   file_url: string;
   file_type?: string;
+  /** false = DB còn dòng nhưng file đã mất trên đĩa (link sẽ 404). */
+  file_exists?: boolean;
 }
 
 export interface HistoryRow {

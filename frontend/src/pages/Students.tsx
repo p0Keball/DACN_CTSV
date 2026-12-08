@@ -13,7 +13,7 @@ import {
   syncStudentsByClass, getStudents, getTeachers, addTeacher, 
   getClasses, assignTeacherToClass, updateTeacher, deleteTeacher, 
   addClass, updateClass, deleteClass, addStudent, updateStudent, deleteStudent,
-  getTasks, getTaskAttachments, getStudentAssignments
+  getTasks, getTaskAttachments, getStudentAssignments, resolveFileUrl
 } from '../services/api';
 import { exportToExcel } from '../utils/exportExcel';
 import { useNavigate } from 'react-router-dom';
@@ -32,6 +32,8 @@ interface Student {
   BirthPlace?: string;
   PermanentResidence?: string;
   StudyProgramID?: string;
+  Email?: string;
+  Phone?: string;
   IsInClass?: boolean;
 }
 
@@ -132,6 +134,10 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
 
   const [isFormVisible, setIsFormVisible] = useState(false);
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  // Giữ nguyên bản ghi đang sửa để hiện khối "thông tin học vụ" chỉ đọc (DLU)
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  // Lọc theo chương trình đào tạo (mã lấy động từ dữ liệu, không hard-code)
+  const [selectedProgram, setSelectedProgram] = useState<string>('');
   const [form] = Form.useForm();
 
   // --- STATE CHO MODAL SOẠN EMAIL CÔNG VIỆC ---
@@ -143,8 +149,8 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
 
-  const openAddStudent = () => { setEditingStudentId(null); form.resetFields(); setIsFormVisible(true); };
-  const openEditStudent = (record: Student) => { setEditingStudentId(record.StudentID); form.setFieldsValue(record); setIsFormVisible(true); };
+  const openAddStudent = () => { setEditingStudentId(null); setEditingStudent(null); form.resetFields(); setIsFormVisible(true); };
+  const openEditStudent = (record: Student) => { setEditingStudentId(record.StudentID); setEditingStudent(record); form.setFieldsValue(record); setIsFormVisible(true); };
 
   const loadStudents = useCallback(async () => {
     setLoading(true);
@@ -169,14 +175,21 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
   const filteredStudents = useMemo(() => {
     return students.filter((student) => {
       const matchClass = selectedClass === 'all' || student.ClassStudentID === selectedClass;
+      const matchProgram = !selectedProgram || student.StudyProgramID === selectedProgram;
       const searchLower = searchText.toLowerCase();
       const mssv = student.StudentID.toLowerCase();
       const fullName = `${student.FirstName} ${student.LastName}`.toLowerCase();
       
       const matchSearch = mssv.includes(searchLower) || fullName.includes(searchLower);
-      return matchClass && matchSearch;
+      return matchClass && matchProgram && matchSearch;
     });
-  }, [students, selectedClass, searchText]);
+  }, [students, selectedClass, selectedProgram, searchText]);
+
+  // Danh sách mã CTĐT có thật trong dữ liệu (hiện DB có nhiều mã hơn 2 mã hard-code cũ)
+  const programOptions = useMemo(() => {
+    const codes = new Set(students.map(s => s.StudyProgramID).filter((v): v is string => !!v));
+    return Array.from(codes).sort().map(code => ({ value: code, label: code }));
+  }, [students]);
 
   // Đăng ký hàm xuất Excel lên Component cha
   useEffect(() => {
@@ -192,7 +205,9 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
       const columnMapping = { 
         StudentID: 'MSSV', FirstName: 'Họ và tên đệm', LastName: 'Tên', 
         ClassStudentID: 'Lớp', BirthDay: 'Ngày sinh', Gender: 'Giới tính', 
-        ClassRoleID: 'Chức vụ', BirthPlace: 'Nơi sinh', PermanentResidence: 'Thường trú' 
+        ClassRoleID: 'Chức vụ', StudyProgramID: 'Chương trình ĐT',
+        BirthPlace: 'Nơi sinh', PermanentResidence: 'Thường trú',
+        Email: 'Email', Phone: 'Điện thoại'
       };
       const fileName = selectedClass === 'all' ? 'Danh_sach_sinh_vien' : `Danh_sach_sinh_vien_${selectedClass}`;
       exportToExcel(dataToExport, columnMapping, fileName);
@@ -283,7 +298,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
     if (attachments.length > 0) {
       body += `📎 TỆP ĐÍNH KÈM / TÀI LIỆU LIÊN QUAN:\n`;
       attachments.forEach((att, idx) => {
-        body += `${idx + 1}. ${att.file_name}: ${att.file_url}\n`;
+        body += `${idx + 1}. ${att.file_name}: ${resolveFileUrl(att.file_url)}\n`;
       });
       body += `\n`;
     }
@@ -346,8 +361,9 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
   const fullColumns = [
     { title: 'MSSV', dataIndex: 'StudentID', key: 'StudentID', width: '12%', sorter: (a: Student, b: Student) => a.StudentID.localeCompare(b.StudentID) },
     { title: 'Họ và tên', key: 'FullName', sorter: (a: Student, b: Student) => a.FirstName.localeCompare(b.FirstName), render: (_: unknown, record: Student) => `${record.FirstName} ${record.LastName}` },
-    { title: 'Lớp', dataIndex: 'ClassStudentID', key: 'ClassStudentID', width: '12%' },
-    { title: 'Ngày sinh', dataIndex: 'BirthDay', key: 'BirthDay', width: '15%' },
+    { title: 'Lớp', dataIndex: 'ClassStudentID', key: 'ClassStudentID', width: '10%' },
+    { title: 'Chương trình ĐT', dataIndex: 'StudyProgramID', key: 'StudyProgramID', width: '13%', render: (program: string) => program || '---' },
+    { title: 'Ngày sinh', dataIndex: 'BirthDay', key: 'BirthDay', width: '14%' },
     { title: 'Giới tính', dataIndex: 'Gender', key: 'Gender', width: '10%', render: (gender: string) => <Tag color={gender === 'Nam' ? 'blue' : 'magenta'}>{gender}</Tag> },
     { title: 'Chức vụ', dataIndex: 'ClassRoleID', key: 'ClassRoleID', width: '15%', render: (role: number) => <Tag color={role === 1 ? 'gold' : 'default'}>{role === 1 ? 'Lớp trưởng' : 'Sinh viên'}</Tag> },
   ];
@@ -361,8 +377,18 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
+      <Space style={{ marginBottom: 16 }} wrap>
         <Button type="primary" icon={<PlusOutlined />} onClick={openAddStudent}>Thêm Sinh Viên</Button>
+
+        {/* Lọc theo CTĐT — mã lấy từ dữ liệu đồng bộ DLU (chỉ để xem/lọc, không sửa) */}
+        <Select
+          allowClear
+          value={selectedProgram || undefined}
+          onChange={(value) => setSelectedProgram(value || '')}
+          placeholder="Tất cả chương trình"
+          style={{ width: 200 }}
+          options={programOptions}
+        />
         
         {/* Nút Gửi Email và Xóa khi có item được tick */}
         {selectedRowKeys.length > 0 && (
@@ -417,6 +443,8 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
               <Descriptions.Item label="Chức vụ">{selectedStudent.ClassRoleID === 1 ? <Tag color="gold">Lớp trưởng</Tag> : 'Sinh viên'}</Descriptions.Item>
               <Descriptions.Item label="Trạng thái">{selectedStudent.IsInClass ? <Badge status="success" text="Đang theo học" /> : <Badge status="error" text="Đã nghỉ / Bảo lưu" />}</Descriptions.Item>
               <Descriptions.Item label="Chương trình ĐT" span={2}>{selectedStudent.StudyProgramID || '---'}</Descriptions.Item>
+              <Descriptions.Item label="Email">{selectedStudent.Email || '---'}</Descriptions.Item>
+              <Descriptions.Item label="Điện thoại">{selectedStudent.Phone || '---'}</Descriptions.Item>
               <Descriptions.Item label="Nơi sinh" span={2}>{selectedStudent.BirthPlace || '---'}</Descriptions.Item>
               <Descriptions.Item label="Thường trú" span={2}>{selectedStudent.PermanentResidence || '---'}</Descriptions.Item>
             </Descriptions>
@@ -528,7 +556,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
                 dataSource={taskAttachments}
                 renderItem={(item) => (
                   <List.Item key={item.id} style={{ padding: '4px 0' }}>
-                    <a href={item.file_url} target="_blank" rel="noopener noreferrer">
+                    <a href={resolveFileUrl(item.file_url)} target="_blank" rel="noopener noreferrer">
                       📄 {item.file_name}
                     </a>
                   </List.Item>
@@ -574,18 +602,25 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
             <Form.Item name="BirthDay" label="Ngày sinh" style={{ width: '200px' }}><Input placeholder="DD/MM/YYYY" /></Form.Item>
           </Space>
           <Form.Item name="ClassRoleID" label="Chức vụ" style={{ width: '150px' }}><Select options={[{value: 0, label: 'Sinh viên'}, {value: 1, label: 'Lớp trưởng'}]} /></Form.Item>
-          <Divider>Thông tin bổ sung</Divider>
+          <Divider>Liên hệ (website quản lý)</Divider>
           <Space style={{ display: 'flex', gap: '24px' }}>
-            <Form.Item name="study_program" label="Chương trình ĐT">
-              <Select placeholder="Chọn chương trình" style={{ width: '200px' }} options={[{ value: 'CQ23CT-PM', label: 'CQ23CT-PM' }, { value: 'CQ23CT-MMT', label: 'CQ23CT-MMT' }]} />
+            <Form.Item name="Email" label="Email" style={{ width: 260 }} rules={[{ type: 'email', message: 'Email không hợp lệ' }]}>
+              <Input placeholder="sv@dlu.edu.vn" />
             </Form.Item>
-            <Form.Item name="birth_place" label="Nơi sinh">
-              <Input placeholder="VD: Lâm Đồng" style={{ width: '200px' }} />
+            <Form.Item name="Phone" label="Điện thoại" style={{ width: 200 }}>
+              <Input placeholder="09xx xxx xxx" />
             </Form.Item>
           </Space>
-          <Form.Item name="permanent_residence" label="Thường trú">
-            <Input placeholder="VD: Phường 8, TP. Đà Lạt, Lâm Đồng" />
-          </Form.Item>
+          {editingStudent && (
+            <>
+              <Divider>Thông tin học vụ (đồng bộ từ DLU — chỉ xem)</Divider>
+              <Descriptions bordered size="small" column={1}>
+                <Descriptions.Item label="Chương trình ĐT">{editingStudent.StudyProgramID || '---'}</Descriptions.Item>
+                <Descriptions.Item label="Nơi sinh">{editingStudent.BirthPlace || '---'}</Descriptions.Item>
+                <Descriptions.Item label="Thường trú">{editingStudent.PermanentResidence || '---'}</Descriptions.Item>
+              </Descriptions>
+            </>
+          )}
         </Form>
       </Modal>
     </div>

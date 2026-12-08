@@ -38,9 +38,9 @@ CREATE TABLE students (
   role_id INTEGER DEFAULT 0,
   birth_place TEXT,
   permanent_residence TEXT,
-  study_program_id VARCHAR(50),
-  email VARCHAR(100), -- Thêm để sau này AI tự động gửi email nhắc nhở
-  phone VARCHAR(20),
+  study_program_id VARCHAR(50), -- Mã CTĐT do DLU trả về (read-only), website chỉ hiển thị/lọc
+  email VARCHAR(100), -- Website CTSV quản lý (sync DLU không ghi đè) — dùng cho liên hệ/nhắc nhở
+  phone VARCHAR(20), -- Website CTSV quản lý
   is_in_class BOOLEAN DEFAULT TRUE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     id SERIAL PRIMARY KEY,
     task_id INT REFERENCES tasks(id) ON DELETE CASCADE,
     file_name VARCHAR(255) NOT NULL,
-    file_url TEXT NOT NULL,               -- Đường dẫn tải file / Supabase Storage
+    file_url TEXT NOT NULL,               -- '/uploads/<file>' (tương đối, ghép origin lúc hiển thị) hoặc URL Drive/Supabase
     file_size VARCHAR(50),
     file_type TEXT,                       -- MIME đầy đủ (xlsx/docx có MIME 65–73 ký tự; đừng để VARCHAR(50))
     file_hash VARCHAR(64),                -- SHA-256 nội dung file: trùng nội dung thì tái dùng file cũ (anti-waste)

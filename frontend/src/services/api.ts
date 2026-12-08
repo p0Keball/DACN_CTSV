@@ -3,6 +3,16 @@ import axios from 'axios';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
+// file_url trong DB lưu tương đối (/uploads/...) để đổi domain/port không chết link.
+// Helper này ghép origin backend khi hiển thị/tải file.
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
+export const resolveFileUrl = (url?: string | null) => {
+  const u = String(url || '');
+  if (!u) return '';
+  if (/^(https?:|data:|blob:)/i.test(u)) return u;
+  return u.startsWith('/') ? `${API_ORIGIN}${u}` : u;
+};
+
 // Gói 7: token admin lưu localStorage, tự gắn vào mọi request
 export const setAuthToken = (token?: string) => {
   if (token) axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;

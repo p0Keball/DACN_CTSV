@@ -34,8 +34,6 @@ AGENTS.md
 uu-tien-cai-thien.md
 yeucau.md
 
-*.doc
-*.docx
-*.pdf
-*.xls
-*.xlsx
+# KHÔNG ignore *.pdf/*.doc/*.xlsx nữa: file đính kèm công việc nằm trong
+# backend/src/uploads/ và phải được đưa lên Git, nếu không clone/deploy là mất file
+# (DB vẫn trỏ tới → toàn bộ link tải 404). Thư mục uploads được track bình thường.

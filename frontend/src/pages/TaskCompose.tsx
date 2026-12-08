@@ -10,7 +10,7 @@ import {
   getTaskParticipants, addTaskParticipants, deleteParticipant,
   getTaskAttachments, deleteAttachment, draftEmailFromFiles,
   addTeacher, updateTeacher, clearTeacherEmail, addClass, updateClass, clearClassEmail,
-  getCcContacts, addCcContact, updateCcContact, deleteCcContact,
+  getCcContacts, addCcContact, updateCcContact, deleteCcContact, resolveFileUrl,
 } from '../services/api';
 import { TASK_TYPE_OPTIONS } from '../types';
 import type { Recipient, Attachment } from '../types';
@@ -1146,9 +1146,10 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
                   {existingFiles.map(f => (
                     <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0', borderBottom: '1px solid #f0f0f0' }}>
                       <FileTextOutlined style={{ color: '#1677ff' }} />
-                      <a href={f.file_url} target="_blank" rel="noreferrer" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <a href={resolveFileUrl(f.file_url)} target="_blank" rel="noreferrer" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {f.file_name}
                       </a>
+                      {f.file_exists === false && <Tag color="error" style={{ margin: 0 }}>Thiếu file</Tag>}
                       <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={() => handleDeleteExistingFile(f.id)} />
                     </div>
                   ))}

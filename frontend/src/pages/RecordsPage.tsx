@@ -6,7 +6,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  getFilesLibrary, searchFiles, getTaskAttachments, deleteAttachment,
+  getFilesLibrary, searchFiles, getTaskAttachments, deleteAttachment, resolveFileUrl,
 } from '../services/api';
 
 interface LibraryTask {
@@ -32,6 +32,7 @@ interface FileRow {
   task_title: string;
   task_created: string;
   source: string;
+  file_exists?: boolean;
 }
 
 const TYPE_OPTIONS = [
@@ -140,7 +141,9 @@ const RecordsPage: React.FC = () => {
       title: 'File', render: (_: unknown, r: FileRow) => (
         <Space>
           {fileIcon(`${r.file_type || ''} ${r.file_name || ''}`)}
-          <a href={r.file_url} target="_blank" rel="noreferrer">{r.file_name}</a>
+          {r.file_exists === false
+            ? <Tooltip title="Dòng này còn trong DB nhưng file đã mất trên máy — cần upload lại"><span style={{ color: '#cf1322' }}>{r.file_name} <Tag color="error">Thiếu file</Tag></span></Tooltip>
+            : <a href={resolveFileUrl(r.file_url)} target="_blank" rel="noreferrer">{r.file_name}</a>}
         </Space>
       ),
     },
@@ -158,7 +161,7 @@ const RecordsPage: React.FC = () => {
       title: '', width: 110,
       render: (_: unknown, r: FileRow) => (
         <Space>
-          <Button type="link" size="small" icon={<DownloadOutlined />} href={r.file_url} target="_blank">Tải</Button>
+          <Button type="link" size="small" icon={<DownloadOutlined />} href={resolveFileUrl(r.file_url)} target="_blank" disabled={r.file_exists === false}>Tải</Button>
           <Popconfirm title="Xóa file này?" onConfirm={() => handleDeleteFile(r.id)}>
             <Button type="link" danger size="small" icon={<DeleteOutlined />} />
           </Popconfirm>

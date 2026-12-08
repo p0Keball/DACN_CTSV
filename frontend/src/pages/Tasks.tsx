@@ -6,10 +6,10 @@ import DOMPurify from 'dompurify';
 import {
   getTasks, getTask, deleteTask, setTaskStatus,
   getTaskAttachments, getTaskRecipients, getTaskHistory,
-  getTaskParticipants,
+  getTaskParticipants, updateParticipant, resolveFileUrl,
 } from '../services/api';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { statusColor } from '../types';
+import { statusColor, PARTICIPANT_STATUSES } from '../types';
 import type { Task, Recipient, Attachment, HistoryRow, Participant } from '../types';
 
 interface TasksListProps {
@@ -29,6 +29,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, refreshToken }) => {
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [participants, setParticipants] = useState<Participant[]>([]);
+  const [savingPartId, setSavingPartId] = useState<number | null>(null);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -88,6 +89,28 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, refreshToken }) => {
       if (part.success) setParticipants(part.data);
     } catch { message.error('Không tải được chi tiết công việc'); }
   }, []);
+
+  // Đổi trạng thái điểm danh 1 SV (Được phân công → Đã xác nhận → Đã tham gia / Vắng).
+  // Cập nhật lạc quan tại chỗ, lỗi thì trả lại trạng thái cũ.
+  const handleParticipantStatus = async (row: Participant, status: string) => {
+    const prev = row.status;
+    if (prev === status) return;
+    setParticipants(list => list.map(p => (p.id === row.id ? { ...p, status } : p)));
+    setSavingPartId(row.id);
+    try {
+      const res = await updateParticipant(row.id, { status });
+      if (!res.success) {
+        setParticipants(list => list.map(p => (p.id === row.id ? { ...p, status: prev } : p)));
+        message.error(res.message || 'Không cập nhật được trạng thái');
+      }
+    } catch {
+      setParticipants(list => list.map(p => (p.id === row.id ? { ...p, status: prev } : p)));
+      message.error('Không cập nhật được trạng thái phân công');
+    } finally {
+      setSavingPartId(null);
+    }
+  };
+
 
   // ?taskId=... (từ Lịch / Hồ sơ SV / chuông thông báo) → mở Drawer khi bảng đã tải xong.
   // Nếu task không nằm trong danh sách đang lọc (hoặc bảng chưa kịp tải) thì tải thẳng
@@ -311,7 +334,14 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, refreshToken }) => {
                   <Card size="small" style={{ backgroundColor: '#fafafa' }}>
                     <Space orientation="vertical">
                       {attachments.map(a => (
-                        <Button key={a.id} type="link" href={a.file_url} target="_blank" icon={<FileTextOutlined />}>{a.file_name}</Button>
+                        a.file_exists === false ? (
+                          <Space key={a.id} size={4} wrap>
+                            <Button type="link" disabled icon={<FileTextOutlined />}>{a.file_name}</Button>
+                            <Tag color="error">Thiếu file trên máy — cần upload lại</Tag>
+                          </Space>
+                        ) : (
+                          <Button key={a.id} type="link" href={resolveFileUrl(a.file_url)} target="_blank" icon={<FileTextOutlined />}>{a.file_name}</Button>
+                        )
                       ))}
                       {attachments.length === 0 && <span style={{ color: '#999' }}>Chưa có file đính kèm</span>}
                     </Space>
@@ -341,20 +371,47 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, refreshToken }) => {
               key: '3',
               label: `3. Phân công (${participants.length})`,
               children: (
-                <Table
-                  pagination={false}
-                  rowKey="id"
-                  columns={[
-                    { title: 'MSSV', dataIndex: 'student_id', width: 120 },
-                    {
-                      title: 'Họ tên',
-                      render: (_: unknown, r: Participant) => `${r.FirstName || ''} ${r.LastName || ''}`.trim() || '—',
-                    },
-                    { title: 'Lớp', dataIndex: 'class_code', width: 120, render: (v: string, r: Participant) => v || r.ClassStudentID || '—' },
-                  ]}
-                  dataSource={participants}
-                  locale={{ emptyText: 'Chưa phân công sinh viên nào — thêm ở trang Soạn' }}
-                />
+                <div>
+                  {/* Tổng hợp nhanh điểm danh để báo cáo miệng khi demo */}
+                  <Space size={[8, 4]} wrap style={{ marginBottom: 12 }}>
+                    {PARTICIPANT_STATUSES.map(s => {
+                      const n = participants.filter(p => p.status === s).length;
+                      const color = s === 'Đã tham gia' ? 'success' : s === 'Vắng' ? 'error' : s === 'Đã xác nhận' ? 'processing' : 'default';
+                      return <Tag key={s} color={color}>{s}: {n}</Tag>;
+                    })}
+                  </Space>
+                  <Table
+                    pagination={false}
+                    rowKey="id"
+                    size="small"
+                    columns={[
+                      { title: 'MSSV', dataIndex: 'student_id', width: 110 },
+                      {
+                        title: 'Họ tên',
+                        render: (_: unknown, r: Participant) => `${r.FirstName || ''} ${r.LastName || ''}`.trim() || '—',
+                      },
+                      { title: 'Lớp', dataIndex: 'class_code', width: 100, render: (v: string, r: Participant) => v || r.ClassStudentID || '—' },
+                      {
+                        title: 'Trạng thái',
+                        dataIndex: 'status',
+                        width: 175,
+                        // Đổi được ngay tại đây → có số liệu điểm rèn luyện cho báo cáo
+                        render: (v: string, r: Participant) => (
+                          <Select
+                            size="small"
+                            value={v}
+                            style={{ width: '100%' }}
+                            loading={savingPartId === r.id}
+                            onChange={(next: string) => handleParticipantStatus(r, next)}
+                            options={PARTICIPANT_STATUSES.map(s => ({ value: s, label: s }))}
+                          />
+                        ),
+                      },
+                    ]}
+                    dataSource={participants}
+                    locale={{ emptyText: 'Chưa phân công sinh viên nào — thêm ở trang Soạn' }}
+                  />
+                </div>
               ),
             },
           ]}
