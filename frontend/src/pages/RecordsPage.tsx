@@ -6,7 +6,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  getFilesLibrary, searchFiles, getTaskAttachments, deleteAttachment, resolveFileUrl,
+  getFilesLibrary, searchFiles, getTaskAttachments, deleteAttachment, resolveFileUrl, resolveDownloadUrl,
 } from '../services/api';
 
 interface LibraryTask {
@@ -161,7 +161,7 @@ const RecordsPage: React.FC = () => {
       title: '', width: 110,
       render: (_: unknown, r: FileRow) => (
         <Space>
-          <Button type="link" size="small" icon={<DownloadOutlined />} href={resolveFileUrl(r.file_url)} target="_blank" disabled={r.file_exists === false}>Tải</Button>
+          <Button type="link" size="small" icon={<DownloadOutlined />} href={resolveDownloadUrl(r.file_url, r.file_name)} target="_blank" disabled={r.file_exists === false}>Tải</Button>
           <Popconfirm title="Xóa file này?" onConfirm={() => handleDeleteFile(r.id)}>
             <Button type="link" danger size="small" icon={<DeleteOutlined />} />
           </Popconfirm>

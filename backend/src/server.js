@@ -4,6 +4,7 @@ const cors = require('cors');
 const axios = require('axios');
 require('dotenv').config();
 const pool = require('./config/db'); // File kết nối PostgreSQL Supabase
+const supaStorage = require('./services/storage.service');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
@@ -150,8 +151,16 @@ const absoluteFileUrl = (req, url) => {
   if (/^https?:\/\//i.test(u)) return u;
   return u.startsWith('/') ? `${req.protocol}://${req.get('host')}${u}` : u;
 };
-// Xóa file đĩa nếu không còn dòng task_attachments nào trỏ tới
+// Xóa file trên Supabase Storage / đĩa nếu không còn dòng task_attachments nào trỏ tới
 const unlinkIfOrphan = async (fileUrl, excludeAttachmentId) => {
+  if (supaStorage.isStorageUrl(fileUrl)) {
+    const res = await pool.query(
+      'SELECT COUNT(*) AS n FROM task_attachments WHERE id != $1 AND file_url = $2',
+      [excludeAttachmentId, fileUrl]
+    );
+    if (Number(res.rows[0].n) > 0) return false;
+    return supaStorage.removeObject(fileUrl);
+  }
   if (!isLocalUpload(fileUrl)) return false;
   const name = storedNameOf(fileUrl);
   if (!name) return false;
@@ -164,17 +173,58 @@ const unlinkIfOrphan = async (fileUrl, excludeAttachmentId) => {
   try { fs.unlinkSync(path.join(uploadDir, name)); return true; }
   catch { return false; }
 };
-// Đánh dấu file còn trên đĩa hay không để UI cảnh báo, thay vì để người dùng bấm ra 404.
+// Đánh dấu file còn tồn tại hay không để UI cảnh báo, thay vì để người dùng bấm ra 404.
 const withFileHealth = (rows) => rows.map((r) => {
-  if (!isLocalUpload(r.file_url)) return { ...r, file_exists: true };
+  if (supaStorage.isStorageUrl(r.file_url) || !isLocalUpload(r.file_url)) {
+    return { ...r, file_exists: true };
+  }
   const name = storedNameOf(r.file_url);
   return { ...r, file_exists: !!name && fs.existsSync(path.join(uploadDir, name)) };
 });
-// Tìm file cùng nội dung đã lưu (chống trùng)
+// Tìm file cùng nội dung đã lưu (ưu tiên URL Supabase Storage khi Storage đã bật)
 const findByHash = async (hash) => {
   if (!hash) return null;
-  const res = await pool.query('SELECT file_url FROM task_attachments WHERE file_hash = $1 LIMIT 1', [hash]);
+  const res = await pool.query('SELECT file_url FROM task_attachments WHERE file_hash = $1 ORDER BY id', [hash]);
+  if (supaStorage.isStorageConfigured()) {
+    const remote = res.rows.find((r) => supaStorage.isStorageUrl(r.file_url));
+    return remote ? remote.file_url : null;
+  }
   return res.rows[0]?.file_url || null;
+};
+// Lưu buffer file đính kèm (lên Supabase Storage nếu đã cấu hình, không thì lưu local uploads/)
+const storeAttachmentBuffer = async ({ buffer, fileName, contentType, hash, localFilename }) => {
+  const existingUrl = await findByHash(hash);
+  if (existingUrl) {
+    return { fileUrl: existingUrl, deduped: true, wroteNewLocal: false };
+  }
+  if (supaStorage.isStorageConfigured()) {
+    const fileUrl = await supaStorage.uploadBuffer({ buffer, fileName, contentType, hash });
+    return { fileUrl, deduped: false, wroteNewLocal: false };
+  }
+  if (localFilename) {
+    return { fileUrl: `/uploads/${encodeURIComponent(localFilename)}`, deduped: false, wroteNewLocal: true };
+  }
+  const safeName = `${Date.now()}-${fileName}`;
+  fs.writeFileSync(path.join(uploadDir, safeName), buffer);
+  return { fileUrl: `/uploads/${encodeURIComponent(safeName)}`, deduped: false, wroteNewLocal: true };
+};
+// Đọc Buffer file đính kèm từ local uploads/ hoặc tải từ Supabase Storage (dùng chung cho gửi mail & AI)
+const loadAttachmentBuffer = async (att) => {
+  if (isLocalUpload(att.file_url)) {
+    const name = storedNameOf(att.file_url);
+    const full = name ? path.join(uploadDir, name) : '';
+    if (full && fs.existsSync(full)) return fs.readFileSync(full);
+    return null;
+  }
+  if (supaStorage.isStorageUrl(att.file_url)) {
+    try {
+      return await supaStorage.downloadBuffer(att.file_url);
+    } catch (e) {
+      console.error('[storage] tải file lỗi:', att.file_name, e.message);
+      return null;
+    }
+  }
+  return null;
 };
 
 // API đồng bộ sinh viên từ DLU Proxy
@@ -608,9 +658,8 @@ app.post('/api/tasks/:taskId/attachments/link', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// 3. Upload File (PDF, Word) lưu vào local máy — trùng nội dung thì tái dùng file cũ.
-// Kiểm tra trùng trong CÙNG task trước: retry sau lỗi upload (mất response, lỗi giữa
-// danh sách file) không tạo thêm dòng task_attachments cho cùng nội dung.
+// 3. Upload File (PDF, Word, Excel...) lên Supabase Storage (hoặc local khi chưa cấu hình).
+// Trùng nội dung (SHA-256) thì tái dùng file cũ; trùng trong cùng task thì trả dòng sẵn có.
 app.post('/api/tasks/:taskId/attachments/file', upload.array('files'), async (req, res) => {
   try {
     const taskId = req.params.taskId;
@@ -621,32 +670,39 @@ app.post('/api/tasks/:taskId/attachments/file', upload.array('files'), async (re
       const displayName = Buffer.from(file.originalname, 'latin1').toString('utf8');
       const buffer = fs.readFileSync(file.path);
       const hash = sha256(buffer);
+      let keepLocalTemp = false;
 
-      const sameTask = await pool.query(
-        'SELECT * FROM task_attachments WHERE task_id = $1 AND file_hash = $2 ORDER BY id LIMIT 1',
-        [taskId, hash]
-      );
-      if (sameTask.rows[0]) {
-        fs.unlinkSync(file.path);
-        attachments.push(sameTask.rows[0]);
-        deduped += 1;
-        continue;
-      }
+      try {
+        const sameTask = await pool.query(
+          'SELECT * FROM task_attachments WHERE task_id = $1 AND file_hash = $2 ORDER BY id LIMIT 1',
+          [taskId, hash]
+        );
+        if (sameTask.rows[0]) {
+          attachments.push({ ...sameTask.rows[0], file_exists: true });
+          deduped += 1;
+          continue;
+        }
 
-      const existingUrl = await findByHash(hash);
-      let fileUrl;
-      if (existingUrl) {
-        fs.unlinkSync(file.path); // trùng nội dung ở task khác: bỏ file mới, tái dùng file cũ
-        fileUrl = existingUrl;
-        deduped += 1;
-      } else {
-        fileUrl = `/uploads/${encodeURIComponent(file.filename)}`;
+        const stored = await storeAttachmentBuffer({
+          buffer,
+          fileName: displayName,
+          contentType: file.mimetype,
+          hash,
+          localFilename: file.filename,
+        });
+        keepLocalTemp = stored.wroteNewLocal;
+        if (stored.deduped) deduped += 1;
+
+        const result = await pool.query(
+          'INSERT INTO task_attachments (task_id, file_name, file_url, file_size, file_type, file_hash) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+          [taskId, displayName, stored.fileUrl, file.size.toString(), safeFileType(file.mimetype, displayName), hash]
+        );
+        attachments.push({ ...result.rows[0], file_exists: true });
+      } finally {
+        if (!keepLocalTemp) {
+          try { fs.unlinkSync(file.path); } catch { /* bỏ qua */ }
+        }
       }
-      const result = await pool.query(
-        'INSERT INTO task_attachments (task_id, file_name, file_url, file_size, file_type, file_hash) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-        [taskId, displayName, fileUrl, file.size.toString(), safeFileType(file.mimetype, displayName), hash]
-      );
-      attachments.push(result.rows[0]);
     }
     res.json({ success: true, data: attachments, deduped });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -760,17 +816,17 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     const skippedFiles = [];
     let attachBytes = 0;
     for (const a of attRes.rows) {
-      if ((a.file_type || '') === 'link' || !isLocalUpload(a.file_url)) {
+      const isStoredFile = isLocalUpload(a.file_url) || supaStorage.isStorageUrl(a.file_url);
+      if ((a.file_type || '') === 'link' || !isStoredFile) {
         if (a.file_url) linkItems.push(`<li><a href="${escHtml(absoluteFileUrl(req, a.file_url))}">${escHtml(a.file_name || a.file_url)}</a></li>`);
         continue;
       }
-      const name = storedNameOf(a.file_url);
-      const full = name ? path.join(uploadDir, name) : '';
-      if (full && fs.existsSync(full)) {
-        attachBytes += fs.statSync(full).size;
-        mailAttachments.push({ filename: a.file_name || name, path: full });
+      const buf = await loadAttachmentBuffer(a);
+      if (buf) {
+        attachBytes += buf.length;
+        mailAttachments.push({ filename: a.file_name || storedNameOf(a.file_url) || 'attachment', content: buf });
       } else {
-        skippedFiles.push(a.file_name || name || 'file');
+        skippedFiles.push(a.file_name || storedNameOf(a.file_url) || 'file');
       }
     }
     
@@ -1118,7 +1174,7 @@ async function syncEofficeAttachments(taskId, doc, req) {
       continue;
     }
     let fileUrl = null;
-    let wroteNew = false;
+    let wroteNewLocal = false;
     try {
       const hash = sha256(buffer);
       // Cùng nội dung đã có trong task (kể cả tên file khác) → không thêm dòng trùng
@@ -1127,13 +1183,14 @@ async function syncEofficeAttachments(taskId, doc, req) {
         hadNames.add(att.fileName);
         continue;
       }
-      fileUrl = await findByHash(hash);
-      if (!fileUrl) {
-        const safeName = `${Date.now()}-${att.fileName}`;
-        fs.writeFileSync(path.join(uploadDir, safeName), buffer);
-        fileUrl = `/uploads/${encodeURIComponent(safeName)}`;
-        wroteNew = true;
-      }
+      const stored = await storeAttachmentBuffer({
+        buffer,
+        fileName: att.fileName,
+        contentType,
+        hash,
+      });
+      fileUrl = stored.fileUrl;
+      wroteNewLocal = stored.wroteNewLocal;
       await pool.query(
         'INSERT INTO task_attachments (task_id, file_name, file_url, file_size, file_type, file_hash) VALUES ($1, $2, $3, $4, $5, $6)',
         [taskId, att.fileName, fileUrl, String(att.sizeBytes ?? buffer.length), safeFileType(contentType, att.fileName), hash]
@@ -1143,8 +1200,7 @@ async function syncEofficeAttachments(taskId, doc, req) {
       hadHashes.add(hash);
     } catch (e) {
       console.error('[eoffice] lưu đính kèm lỗi:', att.fileName, e.message);
-      // Chỉ xoá file vừa ghi mới (file tái dùng theo hash có thể còn task khác trỏ tới)
-      if (wroteNew && fileUrl) {
+      if (wroteNewLocal && fileUrl) {
         try { fs.unlinkSync(path.join(uploadDir, storedNameOf(fileUrl))); } catch { /* bỏ qua */ }
       }
       out.skipped.push({ fileName: att.fileName, reason: 'Lưu file lỗi (xem log server)' });
@@ -1185,26 +1241,29 @@ app.post('/api/eoffice/documents/:id/create-task', async (req, res) => {
 // Trích chữ từng file → Gemini viết subject/body → đổ vào editor cho người sửa.
 // POST nên đã cần đăng nhập (đốt quota) nhờ guard chung.
 const readAttachmentText = async (att) => {
-  if (!isLocalUpload(att.file_url)) return { text: '', skipped: 'Link ngoài — không đọc được nội dung' };
-  const full = path.join(uploadDir, storedNameOf(att.file_url));
+  if (!isLocalUpload(att.file_url) && !supaStorage.isStorageUrl(att.file_url)) {
+    return { text: '', skipped: 'Link ngoài — không đọc được nội dung' };
+  }
+  const buffer = await loadAttachmentBuffer(att);
+  if (!buffer) return { text: '', skipped: 'Không tải được file để đọc nội dung' };
   const name = String(att.file_name || '').toLowerCase();
   try {
     if (name.endsWith('.pdf')) {
-      const data = await pdfParse(fs.readFileSync(full));
+      const data = await pdfParse(buffer);
       const text = (data.text || '').trim();
       // PDF không chữ (scan/ảnh): gửi thẳng cho AI đọc hình (vision), khỏi OCR cục bộ
-      if (!text) return { text: '', visionFile: full, visionMime: 'application/pdf' };
+      if (!text) return { text: '', visionBuffer: buffer, visionMime: 'application/pdf' };
       return { text };
     }
     if (name.endsWith('.docx')) {
-      const r = await mammoth.extractRawText({ path: full });
+      const r = await mammoth.extractRawText({ buffer });
       const text = (r.value || '').trim();
       if (!text) return { text: '', skipped: 'Không trích được chữ' };
       return { text };
     }
     if (name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.csv')) {
       try {
-        const wb = XLSX.readFile(full, { codepage: 65001 });
+        const wb = XLSX.read(buffer, { type: 'buffer', codepage: 65001 });
         const text = wb.SheetNames
           .map(sn => `--- SHEET: ${sn} ---\n${XLSX.utils.sheet_to_csv(wb.Sheets[sn])}`)
           .join('\n')
@@ -1216,11 +1275,11 @@ const readAttachmentText = async (att) => {
       }
     }
     if (name.endsWith('.txt')) {
-      return { text: fs.readFileSync(full, 'utf8') };
+      return { text: buffer.toString('utf8') };
     }
     if (/\.(jpg|jpeg|png|gif|webp)$/.test(name)) {
       // Ảnh: gửi thẳng cho AI đọc (vision), khỏi OCR cục bộ
-      return { text: '', visionFile: full, visionMime: name.endsWith('.png') ? 'image/png' : name.endsWith('.gif') ? 'image/gif' : name.endsWith('.webp') ? 'image/webp' : 'image/jpeg' };
+      return { text: '', visionBuffer: buffer, visionMime: name.endsWith('.png') ? 'image/png' : name.endsWith('.gif') ? 'image/gif' : name.endsWith('.webp') ? 'image/webp' : 'image/jpeg' };
     }
     return { text: '', skipped: 'Định dạng chưa hỗ trợ trích chữ' };
   } catch {
@@ -1251,13 +1310,12 @@ app.post('/api/tasks/:taskId/draft-email', async (req, res) => {
       if (r.text) {
         sources.push({ id: a.id, file_name: a.file_name, chars: r.text.length, skipped: null });
         parts.push(`--- FILE: ${a.file_name} ---\n${r.text}`);
-      } else if (r.visionFile) {
-        const size = fs.statSync(r.visionFile).size;
-        if (size > MAX_VISION_BYTES) {
+      } else if (r.visionBuffer) {
+        if (r.visionBuffer.length > MAX_VISION_BYTES) {
           sources.push({ id: a.id, file_name: a.file_name, chars: 0, skipped: 'File ảnh/scan quá lớn (>15MB) — AI không đọc được' });
         } else {
           sources.push({ id: a.id, file_name: a.file_name, chars: 0, skipped: null, via: 'AI đọc hình trực tiếp' });
-          visionFiles.push({ fileName: a.file_name, mimeType: r.visionMime, base64: fs.readFileSync(r.visionFile).toString('base64') });
+          visionFiles.push({ fileName: a.file_name, mimeType: r.visionMime, base64: r.visionBuffer.toString('base64') });
         }
       } else {
         sources.push({ id: a.id, file_name: a.file_name, chars: 0, skipped: r.skipped });

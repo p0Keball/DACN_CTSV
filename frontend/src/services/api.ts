@@ -13,6 +13,14 @@ export const resolveFileUrl = (url?: string | null) => {
   return u.startsWith('/') ? `${API_ORIGIN}${u}` : u;
 };
 
+// Link tải xuống từ Supabase Storage: gắn ?download=<tên gốc> để tải về đúng tên tiếng Việt.
+export const resolveDownloadUrl = (url?: string | null, fileName?: string | null) => {
+  const u = resolveFileUrl(url);
+  if (!u || !/^https:\/\/[^/]+\.supabase\.co\/storage\/v1\/object\//i.test(u)) return u;
+  const sep = u.includes('?') ? '&' : '?';
+  return `${u}${sep}download=${encodeURIComponent(fileName || 'file')}`;
+};
+
 // Gói 7: token admin lưu localStorage, tự gắn vào mọi request
 export const setAuthToken = (token?: string) => {
   if (token) axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
