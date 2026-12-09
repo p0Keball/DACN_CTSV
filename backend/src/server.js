@@ -407,7 +407,7 @@ app.get('/api/teachers', async (req, res) => {
 });
 
 app.post('/api/teachers', async (req, res) => {
-  const { full_name, email, phone } = req.body;
+  const { full_name, email, phone, department } = req.body;
   try {
     // GV từng bị "gỡ khỏi danh bạ" (cùng tên, email đang NULL) → khôi phục lại thay vì tạo trùng
     const restore = await pool.query(
@@ -416,14 +416,15 @@ app.post('/api/teachers', async (req, res) => {
     );
     if (restore.rowCount > 0) {
       await pool.query(
-        'UPDATE teachers SET email = $1, phone = COALESCE($2, phone) WHERE id = $3',
-        [email, phone || null, restore.rows[0].id]
+        'UPDATE teachers SET email = $1, phone = COALESCE($2, phone), department = COALESCE($3, department) WHERE id = $4',
+        [email, phone || null, department || null, restore.rows[0].id]
       );
       return res.json({ success: true, data: { id: restore.rows[0].id, restored: true } });
     }
     const result = await pool.query(
-      'INSERT INTO teachers (full_name, email, phone) VALUES ($1, $2, $3) RETURNING *',
-      [full_name, email, phone]
+      `INSERT INTO teachers (full_name, email, phone, department)
+       VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'Khoa Công nghệ Thông tin')) RETURNING *`,
+      [full_name, email, phone, department || null]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (err) {
@@ -435,7 +436,8 @@ app.post('/api/teachers', async (req, res) => {
 app.get('/api/classes', async (req, res) => {
   try {
     const query = `
-      SELECT c.class_code, c.class_name, c.teacher_id, c.email, t.full_name AS teacher_name
+      SELECT c.class_code, c.class_name, c.teacher_id, c.email,
+             t.full_name AS teacher_name, t.email AS teacher_email, t.phone AS teacher_phone
       FROM classes c
       LEFT JOIN teachers t ON c.teacher_id = t.id
       ORDER BY c.class_code
@@ -461,7 +463,10 @@ app.put('/api/classes/:class_code/assign', async (req, res) => {
 // === CRUD GIẢNG VIÊN ===
 app.put('/api/teachers/:id', async (req, res) => {
   try {
-    await pool.query('UPDATE teachers SET full_name=$1, email=$2, phone=$3 WHERE id=$4', [req.body.full_name, req.body.email, req.body.phone, req.params.id]);
+    await pool.query(
+      'UPDATE teachers SET full_name=$1, email=$2, phone=$3, department=COALESCE(NULLIF($4, \'\'), department) WHERE id=$5',
+      [req.body.full_name, req.body.email, req.body.phone, req.body.department || null, req.params.id]
+    );
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });

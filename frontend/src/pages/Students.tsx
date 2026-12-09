@@ -40,8 +40,9 @@ interface Student {
 interface Teacher {
   id: number;
   full_name: string;
-  email: string;
-  phone: string;
+  email: string | null;
+  phone: string | null;
+  department?: string | null;
 }
 
 interface ClassItem {
@@ -49,6 +50,9 @@ interface ClassItem {
   class_name: string;
   teacher_id: number | null;
   teacher_name: string | null;
+  teacher_email?: string | null;
+  teacher_phone?: string | null;
+  email?: string | null;
 }
 
 interface Task {
@@ -632,11 +636,15 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
 //#region --- COMPONENT: QUẢN LÝ GIẢNG VIÊN ---
 interface TeacherListProps {
   searchText: string;
+  onOpenClassStudents?: (classCode: string) => void;
 }
 
-const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
+const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStudents }) => {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(false);
+  const [assignFilter, setAssignFilter] = useState<'all' | 'assigned' | 'unassigned'>('all');
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [selectedTeacher, setSelectedTeacher] = useState<Teacher | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -657,9 +665,14 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
 
   const loadTeachers = useCallback(async () => {
     setLoading(true);
-    const res = await getTeachers();
-    if (res.success) setTeachers(res.data);
-    setLoading(false);
+    try {
+      const [resT, resC, resS] = await Promise.all([getTeachers(), getClasses(), getStudents()]);
+      if (resT.success) setTeachers(resT.data);
+      if (resC.success) setClasses(resC.data);
+      if (resS.success) setStudents(resS.data);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -668,15 +681,52 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
       .catch(() => undefined);
   }, [loadTeachers]);
 
-  const filteredTeachers = useMemo(() => {
-    return teachers.filter(t => 
-      t.full_name.toLowerCase().includes(searchText.toLowerCase()) ||
-      t.email.toLowerCase().includes(searchText.toLowerCase())
-    );
-  }, [teachers, searchText]);
+  // Gom lớp phụ trách & sĩ số theo từng GVCN
+  const classCountByTeacher = useMemo(() => {
+    const stuCount = new Map<string, number>();
+    for (const s of students) {
+      stuCount.set(s.ClassStudentID, (stuCount.get(s.ClassStudentID) || 0) + 1);
+    }
+    const map = new Map<number, { classes: Array<ClassItem & { studentCount: number }>; totalStudents: number }>();
+    for (const c of classes) {
+      if (!c.teacher_id) continue;
+      const cur = map.get(c.teacher_id) || { classes: [], totalStudents: 0 };
+      const count = stuCount.get(c.class_code) || 0;
+      cur.classes.push({ ...c, studentCount: count });
+      cur.totalStudents += count;
+      map.set(c.teacher_id, cur);
+    }
+    return map;
+  }, [classes, students]);
 
-  const openAddForm = () => { setEditingId(null); form.resetFields(); setIsModalVisible(true); };
-  const openEditForm = (record: Teacher) => { setEditingId(record.id); form.setFieldsValue(record); setIsModalVisible(true); };
+  const filteredTeachers = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return teachers.filter(t => {
+      const assigned = classCountByTeacher.get(t.id)?.classes || [];
+      if (assignFilter === 'assigned' && assigned.length === 0) return false;
+      if (assignFilter === 'unassigned' && assigned.length > 0) return false;
+      if (!q) return true;
+      return (
+        (t.full_name || '').toLowerCase().includes(q) ||
+        (t.email || '').toLowerCase().includes(q) ||
+        (t.phone || '').toLowerCase().includes(q) ||
+        (t.department || '').toLowerCase().includes(q) ||
+        assigned.some(c => c.class_code.toLowerCase().includes(q))
+      );
+    });
+  }, [teachers, searchText, assignFilter, classCountByTeacher]);
+
+  const openAddForm = () => {
+    setEditingId(null);
+    form.resetFields();
+    form.setFieldsValue({ department: 'Khoa Công nghệ Thông tin' });
+    setIsModalVisible(true);
+  };
+  const openEditForm = (record: Teacher) => {
+    setEditingId(record.id);
+    form.setFieldsValue({ ...record, department: record.department || 'Khoa Công nghệ Thông tin' });
+    setIsModalVisible(true);
+  };
 
   const handleSave = async (values: Omit<Teacher, 'id'>) => {
     const res = editingId ? await updateTeacher(editingId, values) : await addTeacher(values);
@@ -722,26 +772,119 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
     }
   };
 
+  const handleExportTeachers = () => {
+    const rows = filteredTeachers.map(t => {
+      const info = classCountByTeacher.get(t.id);
+      return {
+        full_name: t.full_name,
+        department: t.department || 'Khoa Công nghệ Thông tin',
+        email: t.email || '',
+        phone: t.phone || '',
+        classes: info?.classes.map(c => c.class_code).join(', ') || 'Chưa phân công',
+        total_students: info?.totalStudents || 0,
+      };
+    });
+    exportToExcel(
+      rows,
+      {
+        full_name: 'Họ và tên',
+        department: 'Khoa / Bộ môn',
+        email: 'Email',
+        phone: 'Số điện thoại',
+        classes: 'Lớp chủ nhiệm',
+        total_students: 'Tổng SV phụ trách',
+      },
+      'danh-sach-gvcn'
+    );
+  };
+
   const fullColumns = [
-    { title: 'Họ và tên', dataIndex: 'full_name', key: 'full_name' },
-    { title: 'Email', dataIndex: 'email', key: 'email' },
-    { title: 'Số điện thoại', dataIndex: 'phone', key: 'phone' },
+    {
+      title: 'Họ và tên',
+      dataIndex: 'full_name',
+      key: 'full_name',
+      render: (text: string) => <strong style={{ color: '#237804' }}>{text}</strong>,
+    },
+    {
+      title: 'Khoa / Bộ môn',
+      dataIndex: 'department',
+      key: 'department',
+      render: (v: string | null) => v || 'Khoa Công nghệ Thông tin',
+    },
+    {
+      title: 'Email',
+      dataIndex: 'email',
+      key: 'email',
+      render: (v: string | null) => v || <Tag color="default">Chưa có email</Tag>,
+    },
+    {
+      title: 'Số điện thoại',
+      dataIndex: 'phone',
+      key: 'phone',
+      render: (v: string | null) => v || '—',
+    },
+    {
+      title: 'Lớp chủ nhiệm',
+      key: 'classes',
+      render: (_: unknown, record: Teacher) => {
+        const info = classCountByTeacher.get(record.id);
+        if (!info || info.classes.length === 0) return <Tag color="default">Chưa phân công</Tag>;
+        return (
+          <Space wrap size={[4, 4]}>
+            {info.classes.map(c => (
+              <Tag key={c.class_code} color="green">{c.class_code} ({c.studentCount} SV)</Tag>
+            ))}
+          </Space>
+        );
+      },
+    },
   ];
 
   const compactColumns = [
-    { title: 'Họ và tên', dataIndex: 'full_name', key: 'full_name' },
-    { title: 'Email', dataIndex: 'email', key: 'email' },
+    {
+      title: 'Họ và tên',
+      dataIndex: 'full_name',
+      key: 'full_name',
+      render: (text: string) => <strong style={{ color: '#237804' }}>{text}</strong>,
+    },
+    {
+      title: 'Lớp chủ nhiệm',
+      key: 'classes',
+      render: (_: unknown, record: Teacher) => {
+        const info = classCountByTeacher.get(record.id);
+        if (!info || info.classes.length === 0) return <Tag>Chưa phân công</Tag>;
+        return info.classes.map(c => <Tag key={c.class_code} color="green">{c.class_code}</Tag>);
+      },
+    },
   ];
+
+  const selectedTeacherInfo = selectedTeacher ? classCountByTeacher.get(selectedTeacher.id) : undefined;
+  const assignedTeacherCount = teachers.filter(t => (classCountByTeacher.get(t.id)?.classes.length || 0) > 0).length;
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openAddForm}>Thêm Giảng viên</Button>
-        {selectedRowKeys.length > 0 && (
-          <Popconfirm title={`Xóa ${selectedRowKeys.length} giảng viên đã chọn?`} onConfirm={handleDeleteMultiple}>
-            <Button danger icon={<DeleteOutlined />}>Xóa mục đã chọn</Button>
-          </Popconfirm>
-        )}
+      <Space wrap style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+        <Space wrap>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openAddForm}>Thêm Giảng viên</Button>
+          <Select
+            style={{ width: 190 }}
+            value={assignFilter}
+            onChange={setAssignFilter}
+            options={[
+              { value: 'all', label: `Tất cả GV (${teachers.length})` },
+              { value: 'assigned', label: `Đang chủ nhiệm (${assignedTeacherCount})` },
+              { value: 'unassigned', label: `Chưa chủ nhiệm (${teachers.length - assignedTeacherCount})` },
+            ]}
+          />
+          {selectedRowKeys.length > 0 && (
+            <Popconfirm title={`Xóa ${selectedRowKeys.length} giảng viên đã chọn?`} onConfirm={handleDeleteMultiple}>
+              <Button danger icon={<DeleteOutlined />}>Xóa mục đã chọn ({selectedRowKeys.length})</Button>
+            </Popconfirm>
+          )}
+        </Space>
+        <Button icon={<DownloadOutlined />} onClick={handleExportTeachers} disabled={filteredTeachers.length === 0}>
+          Xuất Excel
+        </Button>
       </Space>
 
       <div ref={wrapRef} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
@@ -755,11 +898,12 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
             onRow={(record) => ({ onClick: handleRowClick(record), style: { cursor: 'pointer' } })}
             rowClassName={(record) => selectedTeacher?.id === record.id ? 'ant-table-row-selected' : ''}
             pagination={{
-    defaultPageSize: 10,
-    showSizeChanger: true,
-    pageSizeOptions: ['10', '20', '50', '100'],
-    showTotal: (total, range) => `${range[0]}-${range[1]} của ${total} bản ghi`,
-  }} />
+              defaultPageSize: 10,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '20', '50', '100'],
+              showTotal: (total, range) => `${range[0]}-${range[1]} của ${total} giảng viên`,
+            }}
+          />
         </div>
 
         {selectedTeacher && (
@@ -769,11 +913,51 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
             extra={<Button type="text" onClick={() => setSelectedTeacher(null)}>Đóng ✕</Button>}
             style={{ flex: '1 1 48%', minWidth: 0, position: 'sticky', top: 0 }}
           >
-            <Descriptions bordered column={1} size="small" labelStyle={{ width: '130px', background: '#fafafa', fontWeight: 500 }}>
+            <Descriptions bordered column={1} size="small" labelStyle={{ width: '140px', background: '#fafafa', fontWeight: 500 }}>
               <Descriptions.Item label="Họ và tên"><strong>{selectedTeacher.full_name}</strong></Descriptions.Item>
-              <Descriptions.Item label="Email">{selectedTeacher.email}</Descriptions.Item>
-              <Descriptions.Item label="Số điện thoại">{selectedTeacher.phone || '---'}</Descriptions.Item>
+              <Descriptions.Item label="Khoa / Bộ môn">{selectedTeacher.department || 'Khoa Công nghệ Thông tin'}</Descriptions.Item>
+              <Descriptions.Item label="Email">{selectedTeacher.email || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Số điện thoại">{selectedTeacher.phone || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Tổng SV phụ trách">
+                <Tag color="blue">{selectedTeacherInfo?.totalStudents || 0} sinh viên</Tag>
+              </Descriptions.Item>
             </Descriptions>
+
+            <Divider style={{ fontSize: 13, color: '#237804', margin: '14px 0 8px' }}>
+              Các lớp đang chủ nhiệm ({selectedTeacherInfo?.classes.length || 0})
+            </Divider>
+            {!selectedTeacherInfo || selectedTeacherInfo.classes.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa được phân công chủ nhiệm lớp nào" style={{ margin: '4px 0 8px' }} />
+            ) : (
+              <List
+                size="small"
+                bordered
+                dataSource={selectedTeacherInfo.classes}
+                renderItem={(cls) => (
+                  <List.Item
+                    actions={[
+                      onOpenClassStudents && (
+                        <Button
+                          key="view"
+                          type="link"
+                          size="small"
+                          onClick={() => onOpenClassStudents(cls.class_code)}
+                        >
+                          Xem SV
+                        </Button>
+                      ),
+                    ].filter(Boolean)}
+                  >
+                    <Space>
+                      <Tag color="green">{cls.class_code}</Tag>
+                      <span>{cls.class_name}</span>
+                      <Text type="secondary">({cls.studentCount} SV)</Text>
+                    </Space>
+                  </List.Item>
+                )}
+              />
+            )}
+
             <Space style={{ marginTop: 12 }}>
               <Button icon={<EditOutlined />} onClick={() => openEditForm(selectedTeacher)}>Sửa</Button>
               <Popconfirm title={`Xóa giảng viên ${selectedTeacher.full_name}?`} onConfirm={() => handleDeleteSingle(selectedTeacher.id)}>
@@ -786,8 +970,9 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
 
       <Modal title={editingId ? "Sửa Giảng viên" : "Thêm Giảng viên mới"} open={isModalVisible} onCancel={() => setIsModalVisible(false)} onOk={() => form.submit()} destroyOnClose>
         <Form form={form} layout="vertical" onFinish={handleSave}>
-          <Form.Item name="full_name" label="Họ và tên" rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="email" label="Email" rules={[{ required: true, type: 'email' }]}><Input /></Form.Item>
+          <Form.Item name="full_name" label="Họ và tên" rules={[{ required: true, message: 'Nhập họ và tên' }]}><Input /></Form.Item>
+          <Form.Item name="department" label="Khoa / Bộ môn"><Input placeholder="Khoa Công nghệ Thông tin" /></Form.Item>
+          <Form.Item name="email" label="Email" rules={[{ required: true, type: 'email', message: 'Nhập email hợp lệ' }]}><Input /></Form.Item>
           <Form.Item name="phone" label="Số điện thoại"><Input /></Form.Item>
         </Form>
       </Modal>
@@ -800,15 +985,19 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText }) => {
 //#region --- COMPONENT: QUẢN LÝ LỚP HỌC ---
 interface ClassManagementProps {
   searchText: string;
+  onOpenClassStudents?: (classCode: string) => void;
 }
 
-const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
+const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenClassStudents }) => {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(false);
+  const [gvcnFilter, setGvcnFilter] = useState<'all' | 'has_gvcn' | 'no_gvcn'>('all');
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [editingCode, setEditingCode] = useState<string | null>(null);
   const [selectedClassRow, setSelectedClassRow] = useState<ClassItem | null>(null);
+  const [syncingCode, setSyncingCode] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [form] = Form.useForm();
 
@@ -825,10 +1014,19 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    const [resClasses, resTeachers] = await Promise.all([getClasses(), getTeachers()]);
-    if (resClasses.success) setClasses(resClasses.data);
-    if (resTeachers.success) setTeachers(resTeachers.data);
-    setLoading(false);
+    try {
+      const [resClasses, resTeachers, resStudents] = await Promise.all([
+        getClasses(), getTeachers(), getStudents(),
+      ]);
+      if (resClasses.success) {
+        setClasses(resClasses.data);
+        setSelectedClassRow(prev => prev ? (resClasses.data.find((c: ClassItem) => c.class_code === prev.class_code) || null) : null);
+      }
+      if (resTeachers.success) setTeachers(resTeachers.data);
+      if (resStudents.success) setStudents(resStudents.data);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -837,16 +1035,58 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
       .catch(() => undefined);
   }, [loadData]);
 
-  const filteredClasses = useMemo(() => {
-    return classes.filter(c => 
-      c.class_code.toLowerCase().includes(searchText.toLowerCase()) ||
-      c.class_name.toLowerCase().includes(searchText.toLowerCase())
-    );
-  }, [classes, searchText]);
+  // Thống kê sĩ số, nam/nữ, lớp trưởng theo từng lớp
+  const classStatsMap = useMemo(() => {
+    const map = new Map<string, { total: number; male: number; female: number; monitor: Student | null }>();
+    for (const s of students) {
+      const cur = map.get(s.ClassStudentID) || { total: 0, male: 0, female: 0, monitor: null };
+      cur.total += 1;
+      if ((s.Gender || '').toLowerCase() === 'nam') cur.male += 1;
+      else if ((s.Gender || '').toLowerCase() === 'nữ') cur.female += 1;
+      if (s.ClassRoleID === 1 && !cur.monitor) cur.monitor = s;
+      map.set(s.ClassStudentID, cur);
+    }
+    return map;
+  }, [students]);
 
-  const handleAssign = async (classCode: string, teacherId: number) => {
-    const res = await assignTeacherToClass(classCode, teacherId);
-    if (res.success) message.success(`Đã cập nhật GVCN cho lớp ${classCode}`);
+  const filteredClasses = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return classes.filter(c => {
+      if (gvcnFilter === 'has_gvcn' && !c.teacher_id) return false;
+      if (gvcnFilter === 'no_gvcn' && c.teacher_id) return false;
+      if (!q) return true;
+      return (
+        c.class_code.toLowerCase().includes(q) ||
+        c.class_name.toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.teacher_name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [classes, searchText, gvcnFilter]);
+
+  const handleAssign = async (classCode: string, teacherId: number | null) => {
+    const res = await assignTeacherToClass(classCode, teacherId ?? null);
+    if (res.success) {
+      message.success(`Đã cập nhật GVCN cho lớp ${classCode}`);
+      loadData();
+    }
+  };
+
+  const handleSyncClass = async (classCode: string) => {
+    setSyncingCode(classCode);
+    try {
+      const res = await syncStudentsByClass(classCode);
+      if (res.success) {
+        message.success(`Đã đồng bộ ${res.data.length} sinh viên lớp ${classCode}`);
+        loadData();
+      } else {
+        message.error(res.message || 'Lỗi đồng bộ');
+      }
+    } catch {
+      message.error('Không kết nối được DLU Proxy');
+    } finally {
+      setSyncingCode(null);
+    }
   };
 
   const openAddForm = () => { setEditingCode(null); form.resetFields(); setIsModalVisible(true); };
@@ -878,30 +1118,121 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
     setSelectedClassRow((prev) => (prev?.class_code === record.class_code ? null : record));
   };
 
+  const handleExportClasses = () => {
+    const rows = filteredClasses.map(c => {
+      const st = classStatsMap.get(c.class_code);
+      return {
+        class_code: c.class_code,
+        class_name: c.class_name,
+        email: c.email || '',
+        total: st?.total || 0,
+        monitor: st?.monitor ? `${st.monitor.FirstName} ${st.monitor.LastName} (${st.monitor.StudentID})` : '',
+        teacher_name: c.teacher_name || 'Chưa phân công',
+      };
+    });
+    exportToExcel(
+      rows,
+      {
+        class_code: 'Mã lớp',
+        class_name: 'Tên lớp',
+        email: 'Email lớp',
+        total: 'Sĩ số',
+        monitor: 'Lớp trưởng',
+        teacher_name: 'GVCN',
+      },
+      'danh-sach-lop-hoc'
+    );
+  };
+
   const fullColumns = [
-    { title: 'Mã lớp', dataIndex: 'class_code', key: 'class_code', width: '20%' },
-    { title: 'Tên lớp', dataIndex: 'class_name', key: 'class_name', width: '30%' },
     {
-      title: 'Giảng viên Chủ nhiệm', key: 'teacher_id',
+      title: 'Mã lớp',
+      dataIndex: 'class_code',
+      key: 'class_code',
+      width: 110,
+      render: (v: string) => <strong style={{ color: '#237804' }}>{v}</strong>,
+    },
+    { title: 'Tên lớp', dataIndex: 'class_name', key: 'class_name' },
+    {
+      title: 'Email lớp',
+      dataIndex: 'email',
+      key: 'email',
+      render: (v: string | null) => v || <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Sĩ số',
+      key: 'total',
+      width: 90,
+      render: (_: unknown, record: ClassItem) => {
+        const total = classStatsMap.get(record.class_code)?.total || 0;
+        return <Tag color={total > 0 ? 'blue' : 'default'}>{total} SV</Tag>;
+      },
+    },
+    {
+      title: 'Lớp trưởng',
+      key: 'monitor',
+      render: (_: unknown, record: ClassItem) => {
+        const m = classStatsMap.get(record.class_code)?.monitor;
+        return m ? `${m.FirstName} ${m.LastName}`.trim() : <Text type="secondary">—</Text>;
+      },
+    },
+    {
+      title: 'Giảng viên Chủ nhiệm',
+      key: 'teacher_id',
+      width: 240,
       render: (_: unknown, record: ClassItem) => (
         <Select
-          showSearch allowClear style={{ width: 250 }} placeholder="Chọn Giảng viên..."
-          defaultValue={record.teacher_id} onChange={(val) => handleAssign(record.class_code, val)}
+          showSearch allowClear style={{ width: '100%' }} placeholder="Chọn Giảng viên..."
+          value={record.teacher_id ?? undefined}
+          onChange={(val) => handleAssign(record.class_code, val ?? null)}
           options={teachers.map(t => ({ label: t.full_name, value: t.id }))}
           filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())}
         />
-      )
+      ),
     },
   ];
 
   const compactColumns = [
-    { title: 'Mã lớp', dataIndex: 'class_code', key: 'class_code', width: '35%' },
+    {
+      title: 'Mã lớp',
+      dataIndex: 'class_code',
+      key: 'class_code',
+      width: 110,
+      render: (v: string) => <strong style={{ color: '#237804' }}>{v}</strong>,
+    },
     { title: 'Tên lớp', dataIndex: 'class_name', key: 'class_name' },
+    {
+      title: 'Sĩ số',
+      key: 'total',
+      width: 85,
+      render: (_: unknown, record: ClassItem) => <Tag color="blue">{classStatsMap.get(record.class_code)?.total || 0} SV</Tag>,
+    },
   ];
+
+  const hasGvcnCount = classes.filter(c => !!c.teacher_id).length;
+  const selectedStats = selectedClassRow ? classStatsMap.get(selectedClassRow.class_code) : undefined;
 
   return (
     <div>
-      <Button type="primary" icon={<PlusOutlined />} onClick={openAddForm} style={{ marginBottom: 16 }}>Thêm Lớp học</Button>
+      <Space wrap style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
+        <Space wrap>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openAddForm}>Thêm Lớp học</Button>
+          <Select
+            style={{ width: 200 }}
+            value={gvcnFilter}
+            onChange={setGvcnFilter}
+            options={[
+              { value: 'all', label: `Tất cả lớp (${classes.length})` },
+              { value: 'has_gvcn', label: `Đã có GVCN (${hasGvcnCount})` },
+              { value: 'no_gvcn', label: `Chưa có GVCN (${classes.length - hasGvcnCount})` },
+            ]}
+          />
+        </Space>
+        <Button icon={<DownloadOutlined />} onClick={handleExportClasses} disabled={filteredClasses.length === 0}>
+          Xuất Excel
+        </Button>
+      </Space>
+
       <div ref={wrapRef} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
         <div style={{ flex: selectedClassRow ? '0 0 52%' : '1 1 100%', minWidth: 0, transition: 'flex 0.2s ease' }}>
           <Table
@@ -909,7 +1240,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
             dataSource={filteredClasses}
             rowKey="class_code"
             loading={loading}
-            pagination={false}
+            pagination={{
+              defaultPageSize: 10,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '20', '50'],
+              showTotal: (total, range) => `${range[0]}-${range[1]} của ${total} lớp`,
+            }}
             onRow={(record) => ({ onClick: handleRowClick(record), style: { cursor: 'pointer' } })}
             rowClassName={(record) => selectedClassRow?.class_code === record.class_code ? 'ant-table-row-selected' : ''}
           />
@@ -918,27 +1254,65 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
         {selectedClassRow && (
           <Card
             size="small"
-            title={<span style={{ color: '#237804', fontWeight: 600 }}>Chi tiết lớp học</span>}
+            title={<span style={{ color: '#237804', fontWeight: 600 }}>Chi tiết lớp {selectedClassRow.class_code}</span>}
             extra={<Button type="text" onClick={() => setSelectedClassRow(null)}>Đóng ✕</Button>}
             style={{ flex: '1 1 48%', minWidth: 0, position: 'sticky', top: 0 }}
           >
             <Descriptions bordered column={1} size="small" labelStyle={{ width: '150px', background: '#fafafa', fontWeight: 500 }}>
               <Descriptions.Item label="Mã lớp"><strong>{selectedClassRow.class_code}</strong></Descriptions.Item>
               <Descriptions.Item label="Tên lớp">{selectedClassRow.class_name}</Descriptions.Item>
-              <Descriptions.Item label="GVCN hiện tại">{selectedClassRow.teacher_name || '---'}</Descriptions.Item>
+              <Descriptions.Item label="Email lớp">{selectedClassRow.email || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Sĩ số">
+                <Tag color="blue">{selectedStats?.total || 0} sinh viên</Tag>
+                {selectedStats && selectedStats.total > 0 && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    (Nam: {selectedStats.male} • Nữ: {selectedStats.female})
+                  </Text>
+                )}
+              </Descriptions.Item>
+              <Descriptions.Item label="Lớp trưởng">
+                {selectedStats?.monitor
+                  ? `${selectedStats.monitor.FirstName} ${selectedStats.monitor.LastName} (${selectedStats.monitor.StudentID})`
+                  : 'Chưa xác định'}
+              </Descriptions.Item>
+              <Descriptions.Item label="GVCN hiện tại">
+                {selectedClassRow.teacher_name ? (
+                  <div>
+                    <div><strong>{selectedClassRow.teacher_name}</strong></div>
+                    {(selectedClassRow.teacher_email || selectedClassRow.teacher_phone) && (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {[selectedClassRow.teacher_email, selectedClassRow.teacher_phone].filter(Boolean).join(' • ')}
+                      </Text>
+                    )}
+                  </div>
+                ) : 'Chưa phân công'}
+              </Descriptions.Item>
             </Descriptions>
+
             <div style={{ marginTop: 12 }}>
               <div style={{ marginBottom: 6, fontWeight: 500 }}>Gán Giảng viên Chủ nhiệm:</div>
               <Select
                 showSearch allowClear style={{ width: '100%' }} placeholder="Chọn Giảng viên..."
-                defaultValue={selectedClassRow.teacher_id}
-                key={selectedClassRow.class_code}
-                onChange={(val) => handleAssign(selectedClassRow.class_code, val)}
+                value={selectedClassRow.teacher_id ?? undefined}
+                onChange={(val) => handleAssign(selectedClassRow.class_code, val ?? null)}
                 options={teachers.map(t => ({ label: t.full_name, value: t.id }))}
                 filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())}
               />
             </div>
-            <Space style={{ marginTop: 12 }}>
+
+            <Space wrap style={{ marginTop: 14 }}>
+              {onOpenClassStudents && (
+                <Button type="primary" ghost onClick={() => onOpenClassStudents(selectedClassRow.class_code)}>
+                  Xem sinh viên ({selectedStats?.total || 0})
+                </Button>
+              )}
+              <Button
+                icon={<SyncOutlined />}
+                loading={syncingCode === selectedClassRow.class_code}
+                onClick={() => handleSyncClass(selectedClassRow.class_code)}
+              >
+                Đồng bộ SV
+              </Button>
               <Button icon={<EditOutlined />} onClick={() => openEditForm(selectedClassRow)}>Sửa</Button>
               <Popconfirm title="Xóa lớp sẽ xóa toàn bộ sinh viên bên trong. Tiếp tục?" onConfirm={() => handleDeleteAndClose(selectedClassRow.class_code)}>
                 <Button danger icon={<DeleteOutlined />}>Xóa</Button>
@@ -947,10 +1321,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText }) => {
           </Card>
         )}
       </div>
+
       <Modal title={editingCode ? "Sửa Lớp học" : "Thêm Lớp học mới"} open={isModalVisible} onCancel={() => setIsModalVisible(false)} onOk={() => form.submit()} destroyOnClose>
         <Form form={form} layout="vertical" onFinish={handleSave}>
-          <Form.Item name="class_code" label="Mã lớp (VD: ITK47A)" rules={[{ required: true }]}><Input disabled={!!editingCode} /></Form.Item>
-          <Form.Item name="class_name" label="Tên lớp" rules={[{ required: true }]}><Input /></Form.Item>
+          <Form.Item name="class_code" label="Mã lớp (VD: ITK47A)" rules={[{ required: true, message: 'Nhập mã lớp' }]}><Input disabled={!!editingCode} /></Form.Item>
+          <Form.Item name="class_name" label="Tên lớp" rules={[{ required: true, message: 'Nhập tên lớp' }]}><Input /></Form.Item>
+          <Form.Item name="email" label="Email lớp" rules={[{ type: 'email', message: 'Email không hợp lệ' }]}><Input placeholder="vd: itk47a@dlu.edu.vn" /></Form.Item>
         </Form>
       </Modal>
     </div>
@@ -1063,12 +1439,12 @@ const AcademicManagement: React.FC = () => {
           { 
             key: '2', 
             label: 'Giảng viên Chủ nhiệm', 
-            children: <TeacherList searchText={searchText} /> 
+            children: <TeacherList searchText={searchText} onOpenClassStudents={(code) => { setSelectedClass(code); setActiveTab('1'); }} /> 
           },
           { 
             key: '3', 
             label: 'Quản lý Lớp học', 
-            children: <ClassManagement searchText={searchText} /> 
+            children: <ClassManagement searchText={searchText} onOpenClassStudents={(code) => { setSelectedClass(code); setActiveTab('1'); }} /> 
           }
         ]} 
       />

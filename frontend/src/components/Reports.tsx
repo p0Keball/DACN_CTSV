@@ -51,15 +51,12 @@ const summaryCardStyle: React.CSSProperties = {
   gap: '4px',
 };
 
-// Báo cáo công việc theo kỳ (đã ẩn phần hiệu suất / điểm rèn luyện).
 const Reports: React.FC = () => {
   const [group, setGroup] = useState('month');
   const [range, setRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>([dayjs().subtract(6, 'month'), dayjs()]);
   const [taskRows, setTaskRows] = useState<TaskRow[]>([]);
   const [taskLoading, setTaskLoading] = useState(true);
 
-  // Đổi kỳ/khoảng thời gian chung → tự tải lại (không cần nút Xem)
-  // Bật loading ở handler đổi filter (dưới), effect chỉ fetch + tắt loading trong callback.
   useEffect(() => {
     getTaskReport({
       group,
@@ -91,8 +88,7 @@ const Reports: React.FC = () => {
 
   return (
     <div style={{ marginTop: '24px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {/* Bộ lọc thời gian chung cho cả tab */}
-      <Card style={{ borderRadius: '12px', background: '#f8f9fa' }} bodyStyle={{ padding: '16px' }}>
+      <Card style={{ borderRadius: '12px', background: '#f8f9fa' }} styles={{ body: { padding: '16px' } }}>
         <Row gutter={12} align="middle">
           <Col>
             <Select style={{ width: 140 }} value={group} onChange={handleGroupChange} options={GROUP_OPTIONS} />
