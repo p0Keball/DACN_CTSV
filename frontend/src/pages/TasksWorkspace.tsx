@@ -243,6 +243,17 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
     setListRefresh(v => v + 1);
   };
 
+  // Xóa công việc ở Danh sách → tự đóng tab đang mở sửa công việc đó (tránh tab mồ côi)
+  const handleDeleted = useCallback((taskId: number) => {
+    setTabs(prev => {
+      const removedKeys = new Set(prev.filter(t => t.taskId === taskId).map(t => t.key));
+      if (removedKeys.size === 0) return prev;
+      setActiveKey(cur => (removedKeys.has(cur) ? 'list' : cur));
+      return prev.filter(t => t.taskId !== taskId);
+    });
+    setCloseTab(cur => (cur?.taskId === taskId ? null : cur));
+  }, []);
+
   const tabLabel = (t: ComposeTab) =>
     (t.title.trim() || (t.kind === 'new' ? 'Soạn mới' : 'Sửa công việc')).slice(0, 24);
 
@@ -273,7 +284,7 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
       </div>
 
       <div style={{ display: activeKey === 'list' ? 'block' : 'none' }}>
-        <MemoTasks onNew={openNew} onEdit={openEdit} refreshToken={listRefresh} />
+        <MemoTasks onNew={openNew} onEdit={openEdit} onDeleted={handleDeleted} refreshToken={listRefresh} />
       </div>
 
       {tabs.map(t => (

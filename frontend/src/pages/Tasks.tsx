@@ -15,12 +15,13 @@ import type { Task, Recipient, Attachment, HistoryRow, Participant } from '../ty
 interface TasksListProps {
   onNew: () => void;
   onEdit: (task: Task) => void;
+  onDeleted?: (taskId: number) => void;
   /** Tăng số này để bắt danh sách tải lại (vd sau khi tab soạn lưu xong). */
   refreshToken?: number;
 }
 
 // Danh sách công việc (bảng + Drawer chi tiết). Soạn/sửa do tab cha mở.
-const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, refreshToken }) => {
+const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToken }) => {
   const [tasks, setTasks] = useState<Task[]>([]);
 
   const [isAssignVisible, setIsAssignVisible] = useState(false);
@@ -158,8 +159,12 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, refreshToken }) => {
 
   const handleDelete = async (id: number) => {
     const res = await deleteTask(id);
-    if (res.success) { message.success('Xóa thành công!'); loadTasks(); }
-    else message.error('Lỗi khi xóa');
+    if (res.success) {
+      message.success('Xóa thành công!');
+      onDeleted?.(id);
+      if (currentAssignTask?.id === id) closeAssignDrawer();
+      loadTasks();
+    } else message.error('Lỗi khi xóa');
   };
 
   // Kết thúc / Mở lại. Mở lại task CHƯA TỪNG GỬI (Nháp) thì quay về 'Nháp', không phải
