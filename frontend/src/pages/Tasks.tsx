@@ -381,6 +381,22 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
         onClose={closeAssignDrawer}
         open={isAssignVisible}
         destroyOnHidden
+        extra={
+          currentAssignTask && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => {
+                const task = currentAssignTask;
+                closeAssignDrawer();
+                onEdit(task);
+              }}
+            >
+              Chỉnh sửa
+            </Button>
+          )
+        }
       >
         <Tabs
           defaultActiveKey="1"

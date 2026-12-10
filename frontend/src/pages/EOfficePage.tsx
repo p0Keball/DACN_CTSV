@@ -1,9 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Input, Table, Button, Tag, Drawer, Descriptions, message, Space, Tooltip } from 'antd';
-import { FileTextOutlined, PlusOutlined } from '@ant-design/icons';
+import { FileTextOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
 import { getEofficeDocs, getEofficeDoc, createTaskFromEoffice } from '../services/api';
+import { statusColor } from '../types';
+
+interface RelatedTask {
+  id: number;
+  title: string;
+  status: string;
+  deadline?: string | null;
+  created_at?: string | null;
+}
 
 interface EofficeDoc {
   id: string;
@@ -12,6 +21,7 @@ interface EofficeDoc {
   senderUnit: string;
   createdAt: string;
   attachmentCount: number;
+  related_task_count?: number;
 }
 
 interface EofficeDetail extends EofficeDoc {
@@ -27,6 +37,7 @@ interface EofficeDetail extends EofficeDoc {
     relationshipType: string;
     available: boolean;
   }>;
+  related_tasks?: RelatedTask[];
 }
 
 const trunc120 = (s: string) => (s && s.length > 120 ? `${s.slice(0, 120)}…` : s || '—');
@@ -83,16 +94,16 @@ const EOfficePage: React.FC = () => {
       };
       const added = att.added ?? 0;
       const skipped = att.skipped ?? [];
-      if (res.existed) {
-        if (added > 0) message.success(`Đã đồng bộ thêm ${added} file đính kèm cho công việc đã tạo`);
-        else message.info('Văn bản này đã có công việc — không có file mới cần tải');
-      } else {
-        message.success(`Đã tạo công việc + tải ${added} file đính kèm`);
-      }
+      message.success(
+        added > 0
+          ? `Đã tạo công việc mới + tải ${added} file đính kèm`
+          : 'Đã tạo công việc mới từ văn bản eOffice'
+      );
       if (skipped.length > 0) {
         const detailText = skipped.slice(0, 5).map(s => `${s.fileName} (${s.reason})`).join('; ');
         message.warning(`Bỏ qua ${skipped.length} file: ${detailText}${skipped.length > 5 ? '…' : ''}`, 10);
       }
+      setDocs(prev => prev.map(d => (d.id === detail.id ? { ...d, related_task_count: (d.related_task_count || 0) + 1 } : d)));
       setDrawerOpen(false);
       navigate('/cong-viec', { state: { openEditTaskId: res.data.id } });
     } catch (e) {
@@ -129,6 +140,16 @@ const EOfficePage: React.FC = () => {
             {
               title: 'File', dataIndex: 'attachmentCount', width: 80,
               render: (v: number) => (v > 0 ? <Tag icon={<FileTextOutlined />}>{v}</Tag> : <span style={{ color: '#bbb' }}>0</span>),
+            },
+            {
+              title: 'Công việc liên quan',
+              dataIndex: 'related_task_count',
+              width: 175,
+              render: (v?: number) => (
+                v && v > 0
+                  ? <Tag color="green">{v} công việc liên quan</Tag>
+                  : <Tag color="default">Chưa tạo</Tag>
+              ),
             },
           ]}
           dataSource={docs}
@@ -172,8 +193,50 @@ const EOfficePage: React.FC = () => {
               ))}
               {(detail.attachments || []).length === 0 && <div style={{ color: '#999' }}>Văn bản không có file</div>}
             </div>
-            <div style={{ color: '#666', fontSize: 12 }}>
-              Bấm “Tạo công việc” để chuyển thành task (nguồn E-Office) + tự tải file về — rồi soạn email như bình thường.
+            <div>
+              <strong>Công việc liên quan ({detail.related_tasks?.length || 0})</strong>
+              {(detail.related_tasks || []).length === 0 ? (
+                <div style={{ color: '#999', fontSize: 13, marginTop: 6 }}>
+                  Chưa có công việc nào được tạo từ văn bản này
+                </div>
+              ) : (
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {(detail.related_tasks || []).map(t => (
+                    <div
+                      key={t.id}
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        navigate(`/cong-viec?taskId=${t.id}`);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '8px 12px',
+                        borderRadius: 6,
+                        border: '1px solid #f0f0f0',
+                        background: '#fafafa',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 500, color: '#237804', wordBreak: 'break-word' }}>
+                          {t.title}
+                        </div>
+                        <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 2 }}>
+                          {t.deadline ? `Hạn: ${dayjs(t.deadline).format('DD/MM/YYYY HH:mm')}` : 'Chưa đặt hạn'}
+                          {t.created_at ? ` • Tạo: ${dayjs(t.created_at).format('DD/MM/YYYY HH:mm')}` : ''}
+                        </div>
+                      </div>
+                      <Space size={8} style={{ flexShrink: 0 }}>
+                        <Tag color={statusColor(t.status)} style={{ margin: 0 }}>{t.status}</Tag>
+                        <RightOutlined style={{ fontSize: 12, color: '#8c8c8c' }} />
+                      </Space>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </Space>
         )}

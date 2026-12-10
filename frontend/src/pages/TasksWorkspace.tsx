@@ -158,21 +158,24 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
     setActiveKey('list');
   };
 
-  // Deep-link ?taskId=... (chuông thông báo / Lịch / Hồ sơ SV): về tab Danh sách để
-  // Tasks.tsx tự mở Drawer chi tiết khi bảng đã tải. Tab soạn đang dở được Lưu nháp
-  // trước (đúng luật nút Danh sách) và vẫn giữ trên thanh tab, không đóng.
+  // Deep-link ?taskId=... (chuông thông báo / Lịch / Hồ sơ SV / eOffice): về tab Danh sách
+  // để Tasks.tsx tự mở Drawer chi tiết. Chỉ chạy khi location.search hoặc active thay đổi
+  // (không phụ thuộc activeKey để khi bấm "Chỉnh sửa" trong Drawer không bị kéo ngược về Danh sách).
+  const activeKeyRef = useRef(activeKey);
+  useEffect(() => { activeKeyRef.current = activeKey; }, [activeKey]);
   const deepLinkHandled = useRef('');
   useEffect(() => {
     const taskIdParam = new URLSearchParams(location.search).get('taskId');
     if (!taskIdParam) { if (deepLinkHandled.current) deepLinkHandled.current = ''; return; }
-    if (!active || activeKey === 'list' || deepLinkHandled.current === taskIdParam) return;
+    if (!active || deepLinkHandled.current === taskIdParam) return;
     deepLinkHandled.current = taskIdParam;
+    if (activeKeyRef.current === 'list') return;
     Promise.resolve()
       .then(() => goToList(true))
       .catch(() => undefined);
     // goToList tái tạo mỗi render — gọi qua Promise để tránh vòng deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, activeKey, location.search]);
+  }, [active, location.search]);
 
   const openNew = useCallback(() => {
     if (tabsRef.current.length >= MAX_TABS) { message.warning(`Đang mở tối đa ${MAX_TABS} tab soạn — đóng bớt trước khi mở thêm`); return; }

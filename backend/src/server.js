@@ -1325,7 +1325,21 @@ app.get('/api/eoffice/documents', async (req, res) => {
   try {
     const { q, page, pageSize, fromDate, toDate, senderName } = req.query;
     const data = await eoffice.getDocuments({ q, page, pageSize, fromDate, toDate, senderName });
-    res.json({ success: true, data: data.data || [], pageInfo: data.pageInfo || null });
+    const docs = Array.isArray(data.data) ? data.data : [];
+    const ids = docs.map(d => String(d.id)).filter(Boolean);
+    const countMap = new Map();
+    if (ids.length > 0) {
+      const counts = await pool.query(
+        `SELECT eoffice_id, COUNT(*)::int AS cnt
+         FROM tasks
+         WHERE created_by = $1 AND eoffice_id = ANY($2)
+         GROUP BY eoffice_id`,
+        [req.user.id, ids]
+      );
+      for (const row of counts.rows) countMap.set(String(row.eoffice_id), row.cnt);
+    }
+    const enriched = docs.map(d => ({ ...d, related_task_count: countMap.get(String(d.id)) || 0 }));
+    res.json({ success: true, data: enriched, pageInfo: data.pageInfo || null });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message || 'Không lấy được danh sách văn bản eOffice' });
   }
@@ -1333,8 +1347,16 @@ app.get('/api/eoffice/documents', async (req, res) => {
 
 app.get('/api/eoffice/documents/:id', async (req, res) => {
   try {
+    await closeExpiredTasks();
     const data = await eoffice.getDocumentDetail(req.params.id);
-    res.json({ success: true, data });
+    const related = await pool.query(
+      `SELECT id, title, status, deadline, created_at
+       FROM tasks
+       WHERE created_by = $1 AND eoffice_id = $2
+       ORDER BY created_at DESC, id DESC`,
+      [req.user.id, String(data.id)]
+    );
+    res.json({ success: true, data: { ...data, related_tasks: related.rows } });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message || 'Không lấy được chi tiết văn bản' });
   }
@@ -1399,32 +1421,20 @@ async function syncEofficeAttachments(taskId, doc, req) {
   return out;
 }
 
-// Tạo công việc từ 1 văn bản eOffice + tải file đính kèm (riêng cho từng tài khoản).
-// Nếu tài khoản này đã tạo công việc từ văn bản đó rồi thì KHÔNG tạo mới, chỉ đồng bộ file còn thiếu.
+// Tạo công việc mới từ 1 văn bản eOffice + tự tải/tái dùng file đính kèm (hỗ trợ 1 văn bản -> nhiều công việc con).
 app.post('/api/eoffice/documents/:id/create-task', async (req, res) => {
   try {
     const doc = await eoffice.getDocumentDetail(req.params.id);
-    const existing = await pool.query(
-      'SELECT * FROM tasks WHERE eoffice_id = $1 AND created_by = $2',
-      [doc.id, req.user.id]
+    const refNo = doc.outboundNumber || doc.documentNumber || '';
+    const title = (doc.summaryText || 'Văn bản eOffice').slice(0, 255);
+    const taskRes = await pool.query(
+      `INSERT INTO tasks (title, content, priority, status, source, task_type, ref_doc_number, ref_issue_date, eoffice_id, created_by)
+       VALUES ($1, $2, 'Bình thường', 'Nháp', 'E-Office', 'ThongBaoDon', $3, $4, $5, $6) RETURNING *`,
+      [title, doc.summaryText || '', refNo || null, doc.createdAt ? new Date(doc.createdAt) : null, String(doc.id), req.user.id]
     );
-    let task;
-    let existed = false;
-    if (existing.rows.length > 0) {
-      task = existing.rows[0];
-      existed = true;
-    } else {
-      const refNo = doc.outboundNumber || doc.documentNumber || '';
-      const title = (doc.summaryText || 'Văn bản eOffice').slice(0, 255);
-      const taskRes = await pool.query(
-        `INSERT INTO tasks (title, content, priority, status, source, task_type, ref_doc_number, ref_issue_date, eoffice_id, created_by)
-         VALUES ($1, $2, 'Bình thường', 'Nháp', 'E-Office', 'ThongBaoDon', $3, $4, $5, $6) RETURNING *`,
-        [title, doc.summaryText || '', refNo || null, doc.createdAt ? new Date(doc.createdAt) : null, doc.id, req.user.id]
-      );
-      task = taskRes.rows[0];
-    }
+    const task = taskRes.rows[0];
     const attachments = await syncEofficeAttachments(task.id, doc, req);
-    res.json({ success: true, existed, data: task, attachments });
+    res.json({ success: true, existed: false, data: task, attachments });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message || 'Không tạo được công việc từ eOffice' });
   }

@@ -63,12 +63,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     status VARCHAR(30) DEFAULT 'Nháp', -- 3 trạng thái: Nháp / Đã gửi / Kết thúc (Đã gửi tự -> Kết thúc khi quá deadline)
     source VARCHAR(50) DEFAULT 'Thủ công', -- E-Office, Thủ công, OCR PDF
     semester VARCHAR(20),                 -- Học kỳ (VD: HK1 2026-2027)
-    eoffice_id VARCHAR(100),              -- Id văn bản eOffice gốc: dedupe theo từng user
+    eoffice_id VARCHAR(100),              -- Id văn bản eOffice gốc (1-N: 1 văn bản có thể tạo nhiều công việc con)
     created_by INT REFERENCES users(id) ON DELETE SET NULL, -- Chủ sở hữu công việc (mỗi tài khoản có danh sách riêng)
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
-CREATE UNIQUE INDEX IF NOT EXISTS tasks_eoffice_user_key ON tasks (eoffice_id, created_by) WHERE eoffice_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_eoffice_user_idx ON tasks (eoffice_id, created_by) WHERE eoffice_id IS NOT NULL;
 ```
 
 ## 5. Bảng Phân công Sinh viên tham gia Công việc / Sự kiện (Để tính ĐRL)
