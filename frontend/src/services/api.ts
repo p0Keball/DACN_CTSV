@@ -35,6 +35,7 @@ axios.interceptors.response.use(
     if (err.response?.status === 401 && window.location.pathname !== '/dang-nhap') {
       localStorage.removeItem('ctsv_token');
       localStorage.removeItem('ctsv_user');
+      localStorage.removeItem('ctsv_role');
       window.location.href = '/dang-nhap';
     }
     return Promise.reject(err);
@@ -43,11 +44,24 @@ axios.interceptors.response.use(
 
 export const login = async (username: string, password: string) =>
   (await axios.post(`${API_BASE_URL}/auth/login`, { username, password })).data;
+export const getMe = async () => (await axios.get(`${API_BASE_URL}/auth/me`)).data;
+export const changePassword = async (currentPassword: string, newPassword: string) =>
+  (await axios.post(`${API_BASE_URL}/auth/change-password`, { currentPassword, newPassword })).data;
 export const logout = () => {
   localStorage.removeItem('ctsv_token');
   localStorage.removeItem('ctsv_user');
+  localStorage.removeItem('ctsv_role');
   setAuthToken(undefined);
 };
+
+// Quản lý tài khoản & phân quyền (chỉ admin)
+export const getUsers = async () => (await axios.get(`${API_BASE_URL}/users`)).data;
+export const addUser = async (data: { username: string; password: string; role: string }) =>
+  (await axios.post(`${API_BASE_URL}/users`, data)).data;
+export const updateUser = async (id: number, data: { role?: string; password?: string }) =>
+  (await axios.put(`${API_BASE_URL}/users/${id}`, data)).data;
+export const deleteUser = async (id: number) =>
+  (await axios.delete(`${API_BASE_URL}/users/${id}`)).data;
 
 // Hàm lấy số liệu thống kê
 export const getTaskStats = async () => {

@@ -41,6 +41,13 @@ const requireAuth = (req, res, next) => {
     return res.status(401).json({ success: false, message: 'Phiên đăng nhập hết hạn' });
   }
 };
+const requireRole = (...roles) => (req, res, next) => {
+  if (!req.user || !roles.includes(req.user.role)) {
+    return res.status(403).json({ success: false, message: 'Bạn không có quyền thực hiện thao tác này (chỉ Quản trị viên)' });
+  }
+  next();
+};
+const ALLOWED_ROLES = ['admin', 'staff'];
 app.use('/api', (req, res, next) => {
   // Bỏ "/" cuối (vd "/api/auth/login/") để không rơi nhầm vào requireAuth → 401.
   const pathName = req.path.replace(/\/+$/, '') || '/';
@@ -94,7 +101,115 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.get('/api/auth/me', requireAuth, async (req, res) => {
-  res.json({ success: true, data: { username: req.user.username, role: req.user.role } });
+  res.json({ success: true, data: { id: req.user.id, username: req.user.username, role: req.user.role } });
+});
+
+// Đổi mật khẩu cho chính tài khoản đang đăng nhập
+app.post('/api/auth/change-password', async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const newPassword = String(req.body?.newPassword ?? '');
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ success: false, message: 'Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới' });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ success: false, message: 'Mật khẩu mới phải có ít nhất 6 ký tự' });
+  }
+  try {
+    const result = await pool.query('SELECT id, password_hash FROM users WHERE id = $1', [req.user.id]);
+    const user = result.rows[0];
+    if (!user || !(await bcrypt.compare(currentPassword, user.password_hash))) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu hiện tại không đúng' });
+    }
+    const hash = await bcrypt.hash(newPassword, 10);
+    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
+    res.json({ success: true, message: 'Đổi mật khẩu thành công' });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+// === QUẢN LÝ TÀI KHOẢN & PHÂN QUYỀN (CHỈ ADMIN) ===
+app.get('/api/users', requireRole('admin'), async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, username, role, created_at FROM users ORDER BY id ASC'
+    );
+    res.json({ success: true, data: result.rows });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.post('/api/users', requireRole('admin'), async (req, res) => {
+  const username = String(req.body?.username ?? '').trim();
+  const password = String(req.body?.password ?? '');
+  const role = ALLOWED_ROLES.includes(req.body?.role) ? req.body.role : 'staff';
+  if (!username || username.length < 3) {
+    return res.status(400).json({ success: false, message: 'Tên đăng nhập phải có ít nhất 3 ký tự' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ success: false, message: 'Mật khẩu phải có ít nhất 6 ký tự' });
+  }
+  try {
+    const dup = await pool.query('SELECT id FROM users WHERE lower(username) = lower($1)', [username]);
+    if (dup.rows.length > 0) {
+      return res.status(400).json({ success: false, message: 'Tên đăng nhập đã tồn tại' });
+    }
+    const hash = await bcrypt.hash(password, 10);
+    const result = await pool.query(
+      'INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id, username, role, created_at',
+      [username, hash, role]
+    );
+    res.json({ success: true, data: result.rows[0] });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.put('/api/users/:id', requireRole('admin'), async (req, res) => {
+  const targetId = Number(req.params.id);
+  const role = req.body?.role !== undefined ? String(req.body.role) : undefined;
+  const password = req.body?.password !== undefined ? String(req.body.password) : '';
+  if (role !== undefined && !ALLOWED_ROLES.includes(role)) {
+    return res.status(400).json({ success: false, message: `Vai trò chỉ nhận: ${ALLOWED_ROLES.join(', ')}` });
+  }
+  if (password && password.length < 6) {
+    return res.status(400).json({ success: false, message: 'Mật khẩu mới phải có ít nhất 6 ký tự' });
+  }
+  try {
+    const cur = await pool.query('SELECT id, role FROM users WHERE id = $1', [targetId]);
+    if (cur.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
+    if (cur.rows[0].role === 'admin' && role && role !== 'admin') {
+      const admins = await pool.query("SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin'");
+      if (admins.rows[0].cnt <= 1) {
+        return res.status(400).json({ success: false, message: 'Phải giữ lại ít nhất 1 Quản trị viên trong hệ thống' });
+      }
+    }
+    if (password) {
+      const hash = await bcrypt.hash(password, 10);
+      await pool.query(
+        'UPDATE users SET role = COALESCE($1, role), password_hash = $2 WHERE id = $3',
+        [role || null, hash, targetId]
+      );
+    } else if (role) {
+      await pool.query('UPDATE users SET role = $1 WHERE id = $2', [role, targetId]);
+    }
+    const updated = await pool.query('SELECT id, username, role, created_at FROM users WHERE id = $1', [targetId]);
+    res.json({ success: true, data: updated.rows[0] });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.delete('/api/users/:id', requireRole('admin'), async (req, res) => {
+  const targetId = Number(req.params.id);
+  if (targetId === Number(req.user.id)) {
+    return res.status(400).json({ success: false, message: 'Không thể tự xóa tài khoản đang đăng nhập' });
+  }
+  try {
+    const cur = await pool.query('SELECT id, role FROM users WHERE id = $1', [targetId]);
+    if (cur.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
+    if (cur.rows[0].role === 'admin') {
+      const admins = await pool.query("SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin'");
+      if (admins.rows[0].cnt <= 1) {
+        return res.status(400).json({ success: false, message: 'Không thể xóa Quản trị viên cuối cùng' });
+      }
+    }
+    await pool.query('DELETE FROM users WHERE id = $1', [targetId]);
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
 const multer = require('multer');
@@ -470,7 +585,7 @@ app.put('/api/teachers/:id', async (req, res) => {
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
-app.delete('/api/teachers/:id', async (req, res) => {
+app.delete('/api/teachers/:id', requireRole('admin'), async (req, res) => {
   try {
     await pool.query('DELETE FROM teachers WHERE id=$1', [req.params.id]);
     res.json({ success: true });
@@ -506,7 +621,7 @@ app.put('/api/classes/:class_code', async (req, res) => {
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
-app.delete('/api/classes/:class_code', async (req, res) => {
+app.delete('/api/classes/:class_code', requireRole('admin'), async (req, res) => {
   try {
     await pool.query('DELETE FROM classes WHERE class_code=$1', [req.params.class_code]);
     res.json({ success: true });
@@ -543,7 +658,7 @@ app.put('/api/students/:id', async (req, res) => {
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
-app.delete('/api/students/:id', async (req, res) => {
+app.delete('/api/students/:id', requireRole('admin'), async (req, res) => {
   try {
     await pool.query('DELETE FROM students WHERE student_id=$1', [req.params.id]);
     res.json({ success: true });
@@ -552,17 +667,21 @@ app.delete('/api/students/:id', async (req, res) => {
 
 // === CRUD CÔNG VIỆC (TASKS) ===
 // Mới soạn lên đầu (created_at DESC). Lọc cộng dồn: ?search= (tiêu đề),
-// ?month=YYYY-MM (tháng deadline), ?assigned=1|0 (có/không phân công SV).
+// ?month=YYYY-MM (tháng deadline), ?assigned=1|0, ?status=, ?priority=, ?semester=, ?source=.
 app.get('/api/tasks', async (req, res) => {
   try {
     await closeExpiredTasks();
-    const { search, month, assigned } = req.query;
+    const { search, month, assigned, status, priority, semester, source } = req.query;
     const conds = [];
     const params = [];
     if (search) { params.push(`%${search}%`); conds.push(`t.title ILIKE $${params.length}`); }
     if (month) { params.push(month); conds.push(`to_char(t.deadline, 'YYYY-MM') = $${params.length}`); }
     if (assigned === '1') conds.push(`EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id)`);
     else if (assigned === '0') conds.push(`NOT EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id)`);
+    if (status) { params.push(status); conds.push(`t.status = $${params.length}`); }
+    if (priority) { params.push(priority); conds.push(`t.priority = $${params.length}`); }
+    if (semester) { params.push(semester); conds.push(`t.semester = $${params.length}`); }
+    if (source) { params.push(source); conds.push(`t.source = $${params.length}`); }
     const result = await pool.query(
       `SELECT t.* FROM tasks t${conds.length ? ` WHERE ${conds.join(' AND ')}` : ''} ORDER BY t.created_at DESC, t.id DESC`,
       params
@@ -622,7 +741,7 @@ app.put('/api/tasks/:id/status', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-app.delete('/api/tasks/:id', async (req, res) => {
+app.delete('/api/tasks/:id', requireRole('admin'), async (req, res) => {
   try {
     const atts = await pool.query('SELECT id, file_url FROM task_attachments WHERE task_id = $1', [req.params.id]);
     await pool.query('DELETE FROM tasks WHERE id=$1', [req.params.id]);
@@ -781,7 +900,7 @@ app.put('/api/cc-contacts/:id', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-app.delete('/api/cc-contacts/:id', async (req, res) => {
+app.delete('/api/cc-contacts/:id', requireRole('admin'), async (req, res) => {
   try {
     await pool.query('DELETE FROM cc_contacts WHERE id = $1', [req.params.id]);
     res.json({ success: true });
@@ -1408,7 +1527,9 @@ app.get('/api/reports/tasks', async (req, res) => {
       `SELECT to_char(date_trunc('${group}', deadline), 'YYYY-MM-DD') AS period,
               COUNT(*) AS total,
               COUNT(*) FILTER (WHERE status = 'Kết thúc') AS completed,
-              COUNT(*) FILTER (WHERE status = 'Đã gửi') AS processing
+              COUNT(*) FILTER (WHERE status = 'Đã gửi') AS processing,
+              COUNT(*) FILTER (WHERE status = 'Nháp') AS draft,
+              COUNT(*) FILTER (WHERE priority = 'Cao') AS high_priority
        FROM tasks
        WHERE ${conds.join(' AND ')}
        GROUP BY 1 ORDER BY 1`,

@@ -19,6 +19,7 @@ const LoginPage: React.FC = () => {
       if (!res.success) throw new Error(res.message || 'Đăng nhập thất bại');
       localStorage.setItem('ctsv_token', res.data.token);
       localStorage.setItem('ctsv_user', res.data.username);
+      localStorage.setItem('ctsv_role', res.data.role || 'admin');
       setAuthToken(res.data.token);
       message.success(`Chào mừng ${res.data.username}!`);
       navigate('/');

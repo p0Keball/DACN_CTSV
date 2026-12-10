@@ -9,6 +9,7 @@ import ReportsPage from './pages/ReportsPage';
 import RecordsPage from './pages/RecordsPage';
 import EOfficePage from './pages/EOfficePage';
 import Activities from './pages/Activities';
+import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
 
 const { Content } = Layout;
@@ -79,6 +80,7 @@ const PageContent: React.FC = () => {
           <Route path="/ho-so" element={<RecordsPage />} />
           <Route path="/eoffice" element={<EOfficePage />} />
           <Route path="/hoat-dong" element={<Activities />} />
+          <Route path="/cai-dat" element={<SettingsPage />} />
           <Route path="/dang-nhap" element={<LoginPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

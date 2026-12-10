@@ -4,12 +4,12 @@ import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, CheckCirc
 import dayjs from 'dayjs';
 import DOMPurify from 'dompurify';
 import {
-  getTasks, getTask, deleteTask, setTaskStatus,
+  getTasks, getTask, deleteTask, setTaskStatus, getSemesters,
   getTaskAttachments, getTaskRecipients, getTaskHistory,
   getTaskParticipants, updateParticipant, resolveFileUrl,
 } from '../services/api';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { statusColor, PARTICIPANT_STATUSES } from '../types';
+import { statusColor, STATUS_OPTIONS, PARTICIPANT_STATUSES } from '../types';
 import type { Task, Recipient, Attachment, HistoryRow, Participant } from '../types';
 
 interface TasksListProps {
@@ -43,15 +43,42 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   const autoOpened = useRef<string | null>(null);
   const fetchedForDeepLink = useRef<string | null>(null);
 
-  // Bộ lọc toolbar (lọc ở backend, cộng dồn): tên + tháng deadline + có/không phân công
+  // Bộ lọc toolbar (lọc ở backend, cộng dồn): tên + tháng deadline + trạng thái + ưu tiên + học kỳ + nguồn + phân công
   const [fSearch, setFSearch] = useState('');
   const [fKeyword, setFKeyword] = useState('');
   const [fMonth, setFMonth] = useState<string | null>(null);
+  const [fMonthVal, setFMonthVal] = useState<dayjs.Dayjs | null>(null);
   const [fAssigned, setFAssigned] = useState('all');
+  const [fStatus, setFStatus] = useState<string | undefined>(undefined);
+  const [fPriority, setFPriority] = useState<string | undefined>(undefined);
+  const [fSemester, setFSemester] = useState<string | undefined>(undefined);
+  const [fSource, setFSource] = useState<string | undefined>(undefined);
+  const [semesters, setSemesters] = useState<string[]>([]);
+  const isAdmin = (localStorage.getItem('ctsv_role') || 'admin') === 'admin';
+
+  useEffect(() => {
+    getSemesters()
+      .then(res => { if (res.success && Array.isArray(res.data)) setSemesters(res.data); })
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     const t = window.setTimeout(() => setFKeyword(fSearch.trim()), 300);
     return () => window.clearTimeout(t);
   }, [fSearch]);
+
+  const hasActiveFilters = !!(fSearch || fMonth || fAssigned !== 'all' || fStatus || fPriority || fSemester || fSource);
+  const resetFilters = () => {
+    setFSearch('');
+    setFKeyword('');
+    setFMonth(null);
+    setFMonthVal(null);
+    setFAssigned('all');
+    setFStatus(undefined);
+    setFPriority(undefined);
+    setFSemester(undefined);
+    setFSource(undefined);
+  };
 
   const filteredTasks = tasks.filter(task => {
     const matchSearch = (task.title || '').toLowerCase().includes(searchKeyword);
@@ -65,9 +92,13 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
       ...(fKeyword ? { search: fKeyword } : {}),
       ...(fMonth ? { month: fMonth } : {}),
       ...(fAssigned !== 'all' ? { assigned: fAssigned } : {}),
+      ...(fStatus ? { status: fStatus } : {}),
+      ...(fPriority ? { priority: fPriority } : {}),
+      ...(fSemester ? { semester: fSemester } : {}),
+      ...(fSource ? { source: fSource } : {}),
     });
     if (res.success) setTasks(res.data);
-  }, [fKeyword, fMonth, fAssigned]);
+  }, [fKeyword, fMonth, fAssigned, fStatus, fPriority, fSemester, fSource]);
 
   useEffect(() => {
     let isMounted = true;
@@ -158,13 +189,18 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   };
 
   const handleDelete = async (id: number) => {
-    const res = await deleteTask(id);
-    if (res.success) {
-      message.success('Xóa thành công!');
-      onDeleted?.(id);
-      if (currentAssignTask?.id === id) closeAssignDrawer();
-      loadTasks();
-    } else message.error('Lỗi khi xóa');
+    try {
+      const res = await deleteTask(id);
+      if (res.success) {
+        message.success('Xóa thành công!');
+        onDeleted?.(id);
+        if (currentAssignTask?.id === id) closeAssignDrawer();
+        loadTasks();
+      } else message.error(res.message || 'Lỗi khi xóa');
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Không xóa được công việc');
+    }
   };
 
   // Kết thúc / Mở lại. Mở lại task CHƯA TỪNG GỬI (Nháp) thì quay về 'Nháp', không phải
@@ -239,9 +275,20 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
             />
           )}
           <Button type="link" icon={<EditOutlined />} onClick={(e) => { e.stopPropagation(); onEdit(record); }} />
-          <Popconfirm title="Xóa công việc này?" onConfirm={() => handleDelete(record.id)}>
-            <Button type="link" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()} />
-          </Popconfirm>
+          {isAdmin ? (
+            <Popconfirm title="Xóa công việc này?" onConfirm={() => handleDelete(record.id)}>
+              <Button type="link" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()} />
+            </Popconfirm>
+          ) : (
+            <Button
+              type="link"
+              danger
+              disabled
+              icon={<DeleteOutlined />}
+              title="Chỉ Quản trị viên mới có quyền xóa công việc"
+              onClick={(e) => e.stopPropagation()}
+            />
+          )}
         </Space>
       )
     }
@@ -262,21 +309,62 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
             Soạn công việc mới
           </Button>
           <Input.Search
-            style={{ width: 240 }}
+            style={{ width: 220 }}
             placeholder="Tìm theo tên công việc..."
             value={fSearch}
             onChange={e => setFSearch(e.target.value)}
             allowClear
           />
+          <Select
+            style={{ width: 130 }}
+            placeholder="Trạng thái"
+            value={fStatus}
+            onChange={setFStatus}
+            allowClear
+            options={STATUS_OPTIONS.map(s => ({ value: s, label: s }))}
+          />
+          <Select
+            style={{ width: 130 }}
+            placeholder="Ưu tiên"
+            value={fPriority}
+            onChange={setFPriority}
+            allowClear
+            options={[
+              { value: 'Cao', label: 'Cao' },
+              { value: 'Bình thường', label: 'Bình thường' },
+              { value: 'Thấp', label: 'Thấp' },
+            ]}
+          />
+          <Select
+            style={{ width: 145 }}
+            placeholder="Học kỳ"
+            value={fSemester}
+            onChange={setFSemester}
+            allowClear
+            options={semesters.map(s => ({ value: s, label: s }))}
+          />
+          <Select
+            style={{ width: 130 }}
+            placeholder="Nguồn"
+            value={fSource}
+            onChange={setFSource}
+            allowClear
+            options={[
+              { value: 'Thủ công', label: 'Thủ công' },
+              { value: 'E-Office', label: 'E-Office' },
+              { value: 'OCR PDF', label: 'OCR PDF' },
+            ]}
+          />
           <DatePicker
             picker="month"
             placeholder="Tháng deadline"
             format="MM/YYYY"
-            onChange={(v) => setFMonth(v ? v.format('YYYY-MM') : null)}
+            value={fMonthVal}
+            onChange={(v) => { setFMonthVal(v); setFMonth(v ? v.format('YYYY-MM') : null); }}
             allowClear
           />
           <Select
-            style={{ width: 190 }}
+            style={{ width: 165 }}
             value={fAssigned}
             onChange={setFAssigned}
             options={[
@@ -285,6 +373,9 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
               { value: '0', label: 'Chưa phân công' },
             ]}
           />
+          {hasActiveFilters && (
+            <Button onClick={resetFilters}>Đặt lại</Button>
+          )}
         </Space>
         <Table
           columns={columns}

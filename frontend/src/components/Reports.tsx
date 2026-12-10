@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Card, Select, DatePicker, Table, Button, message, Row, Col } from 'antd';
+import { Card, Select, DatePicker, Table, Button, message, Row, Col, Empty } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
+import {
+  BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid,
+} from 'recharts';
 import dayjs from 'dayjs';
 import { getTaskReport } from '../services/api';
 import { exportToExcel } from '../utils/exportExcel';
@@ -12,6 +15,8 @@ interface TaskRow {
   total: string;
   completed: string;
   processing: string;
+  draft?: string;
+  high_priority?: string;
 }
 
 const GROUP_OPTIONS = [
@@ -79,8 +84,20 @@ const Reports: React.FC = () => {
     const total = taskRows.reduce((s, r) => s + num(r.total), 0);
     const completed = taskRows.reduce((s, r) => s + num(r.completed), 0);
     const processing = taskRows.reduce((s, r) => s + num(r.processing), 0);
-    return { total, completed, processing, doneRate: rate(completed, total) };
+    const draft = taskRows.reduce((s, r) => s + num(r.draft), 0);
+    const highPriority = taskRows.reduce((s, r) => s + num(r.high_priority), 0);
+    return { total, completed, processing, draft, highPriority, doneRate: rate(completed, total) };
   }, [taskRows]);
+
+  const chartData = useMemo(
+    () => taskRows.map(r => ({
+      name: formatPeriod(r.period, group),
+      'Kết thúc': num(r.completed),
+      'Đã gửi': num(r.processing),
+      'Nháp': num(r.draft),
+    })),
+    [taskRows, group]
+  );
 
   const rangeLabel = range
     ? `${range[0].format('DD/MM/YYYY')} – ${range[1].format('DD/MM/YYYY')}`
@@ -110,8 +127,22 @@ const Reports: React.FC = () => {
             icon={<DownloadOutlined />}
             disabled={taskRows.length === 0}
             onClick={() => exportToExcel(
-              taskRows.map(r => ({ period: formatPeriod(r.period, group), total: r.total, completed: r.completed, processing: r.processing })),
-              { period: 'Kỳ', total: 'Tổng', completed: 'Kết thúc', processing: 'Đã gửi' },
+              taskRows.map(r => ({
+                period: formatPeriod(r.period, group),
+                total: r.total,
+                completed: r.completed,
+                processing: r.processing,
+                draft: r.draft ?? '0',
+                high_priority: r.high_priority ?? '0',
+              })),
+              {
+                period: 'Kỳ',
+                total: 'Tổng',
+                completed: 'Kết thúc',
+                processing: 'Đã gửi',
+                draft: 'Nháp',
+                high_priority: 'Ưu tiên cao',
+              },
               `bao-cao-cong-viec-${group}`
             )}
           >
@@ -119,7 +150,7 @@ const Reports: React.FC = () => {
           </Button>
         }
       >
-        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: 16 }}>
+        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: 20 }}>
           <div style={summaryCardStyle}>
             <span style={{ color: '#8c8c8c', fontSize: '13px' }}>Tổng công việc</span>
             <span style={{ fontSize: '24px', fontWeight: 600 }}>{taskSummary.total}</span>
@@ -130,9 +161,37 @@ const Reports: React.FC = () => {
           </div>
           <div style={summaryCardStyle}>
             <span style={{ color: '#8c8c8c', fontSize: '13px' }}>Đã gửi</span>
-            <span style={{ fontSize: '24px', fontWeight: 600, color: '#1890ff' }}>{taskSummary.processing}</span>
+            <span style={{ fontSize: '24px', fontWeight: 600, color: '#1677ff' }}>{taskSummary.processing}</span>
+          </div>
+          <div style={summaryCardStyle}>
+            <span style={{ color: '#8c8c8c', fontSize: '13px' }}>Bản nháp</span>
+            <span style={{ fontSize: '24px', fontWeight: 600, color: '#faad14' }}>{taskSummary.draft}</span>
+          </div>
+          <div style={summaryCardStyle}>
+            <span style={{ color: '#8c8c8c', fontSize: '13px' }}>Ưu tiên cao</span>
+            <span style={{ fontSize: '24px', fontWeight: 600, color: '#f5222d' }}>{taskSummary.highPriority}</span>
           </div>
         </div>
+
+        <div style={{ marginBottom: 24 }}>
+          {chartData.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có dữ liệu để vẽ biểu đồ trong khoảng thời gian này" />
+          ) : (
+            <ResponsiveContainer width="100%" height={280}>
+              <BarChart data={chartData} barSize={28}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f0f0f0" />
+                <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Legend />
+                <Bar dataKey="Kết thúc" stackId="a" fill="#52c41a" />
+                <Bar dataKey="Đã gửi" stackId="a" fill="#1677ff" />
+                <Bar dataKey="Nháp" stackId="a" fill="#faad14" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
         <Table
           size="small"
           rowKey="period"
@@ -143,6 +202,8 @@ const Reports: React.FC = () => {
             { title: 'Tổng', dataIndex: 'total' },
             { title: 'Kết thúc', dataIndex: 'completed' },
             { title: 'Đã gửi', dataIndex: 'processing' },
+            { title: 'Nháp', dataIndex: 'draft', render: (v?: string) => v ?? 0 },
+            { title: 'Ưu tiên cao', dataIndex: 'high_priority', render: (v?: string) => v ?? 0 },
           ]}
           dataSource={taskRows}
           locale={{ emptyText: 'Không có công việc trong khoảng thời gian này' }}

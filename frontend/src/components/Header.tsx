@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Layout, Menu, Avatar, Space, Typography, Dropdown, message } from 'antd';
 import {
   DashboardOutlined,
@@ -14,7 +14,7 @@ import {
   DownOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { logout } from '../services/api';
+import { getMe, logout } from '../services/api';
 import NotificationBell from './NotificationBell';
 
 const { Header: AntHeader } = Layout;
@@ -38,18 +38,32 @@ const Header: React.FC = () => {
   // Route soạn (/cong-viec/moi, /:id/sua) vẫn highlight mục Công việc
   const selectedKey = location.pathname.startsWith('/cong-viec') ? '/cong-viec' : location.pathname;
   const username = localStorage.getItem('ctsv_user') || 'Trợ lý CTSV';
+  const [role, setRole] = useState<string>(() => localStorage.getItem('ctsv_role') || 'admin');
+  const loggedIn = !!localStorage.getItem('ctsv_token');
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    getMe()
+      .then((res) => {
+        if (res.success && res.data?.role) {
+          setRole(res.data.role);
+          localStorage.setItem('ctsv_role', res.data.role);
+        }
+      })
+      .catch(() => undefined);
+  }, [loggedIn, location.pathname]);
 
   const doLogout = () => { logout(); navigate('/dang-nhap'); };
 
-  // Menu tài khoản: đăng xuất / chuyển đổi tài khoản / cài đặt (chờ cấu hình sau).
+  // Menu tài khoản: cài đặt & phân quyền / chuyển đổi tài khoản / đăng xuất.
   const accountMenu = {
     onClick: ({ key }: { key: string }) => {
-      if (key === 'settings') message.info('Trang Cài đặt đang được phát triển');
+      if (key === 'settings') navigate('/cai-dat');
       else if (key === 'switch') { doLogout(); message.info('Đã đăng xuất — đăng nhập tài khoản khác'); }
       else if (key === 'logout') doLogout();
     },
     items: [
-      { key: 'settings', icon: <SettingOutlined />, label: 'Cài đặt' },
+      { key: 'settings', icon: <SettingOutlined />, label: 'Cài đặt & Tài khoản' },
       { key: 'switch', icon: <UserSwitchOutlined />, label: 'Chuyển đổi tài khoản' },
       { type: 'divider' as const },
       { key: 'logout', icon: <LogoutOutlined />, label: 'Đăng xuất', danger: true },
@@ -99,7 +113,7 @@ const Header: React.FC = () => {
       </div>
 
       {/* Vùng bên phải: chuông thông báo + tài khoản (ẩn khi chưa đăng nhập) */}
-      {localStorage.getItem('ctsv_token') && (
+      {loggedIn && (
       <Space size="large" align="center" style={{ marginLeft: '16px' }}>
         <NotificationBell />
         <Dropdown menu={accountMenu} trigger={['click']} placement="bottomRight">
@@ -107,7 +121,9 @@ const Header: React.FC = () => {
             <Avatar icon={<UserOutlined />} style={{ backgroundColor: '#237804' }} />
             <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '1.2' }}>
               <Text strong>{username}</Text>
-              <Text type="secondary" style={{ fontSize: '12px' }}>Quản trị viên</Text>
+              <Text type="secondary" style={{ fontSize: '12px' }}>
+                {role === 'admin' ? 'Quản trị viên' : 'Cán bộ CTSV'}
+              </Text>
             </div>
             <DownOutlined style={{ fontSize: '12px', color: '#8c8c8c' }} />
           </Space>
