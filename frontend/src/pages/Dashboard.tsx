@@ -12,7 +12,6 @@ import {
 import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import StatisticCard from '../components/StatisticCard';
-import Charts from '../components/Charts';
 import DataSections from '../components/DataSections';
 import MonthlyReport from '../components/MonthlyReport';
 import { getTasks, getTaskStats } from '../services/api';
@@ -213,9 +212,6 @@ const Dashboard: React.FC = () => {
           </Card>
         </Col>
       </Row>
-
-      {/* Biểu đồ tiến độ & cơ cấu */}
-      <Charts tasks={tasks} />
 
       {/* Lịch công việc */}
       <DataSections tasks={tasks} />

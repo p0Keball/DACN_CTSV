@@ -9,6 +9,7 @@ import {
   SearchOutlined, DownloadOutlined, SyncOutlined, MailOutlined,
   PaperClipOutlined, SendOutlined
 } from '@ant-design/icons';
+import dayjs from 'dayjs';
 import { 
   syncStudentsByClass, getStudents, getTeachers, addTeacher, 
   getClasses, assignTeacherToClass, updateTeacher, deleteTeacher, 
@@ -92,9 +93,12 @@ interface StudentListProps {
   searchText: string;
   selectedClass: string;
   onExportAction: (action: () => void) => void;
+  // Đổi số này (từ component cha) để buộc tải lại sau khi tab khác thay đổi dữ liệu
+  refreshKey?: number;
+  onDataChanged?: () => void;
 }
 
-const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, onExportAction }) => {
+const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, onExportAction, refreshKey = 0, onDataChanged }) => {
   const navigate = useNavigate();
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -103,17 +107,21 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  // Công việc SV được phân công (mọi trạng thái — chỉ để xem, không tính điểm)
+  // Công việc SV được phân công (chỉ hiển thị mục đã Kết thúc — chỉ để xem, không tính điểm)
   const [assignments, setAssignments] = useState<{ total: number; items: AssignmentItem[] }>(EMPTY_ASSIGNMENTS);
   const [assignLoading, setAssignLoading] = useState(false);
+  // Lọc công việc theo tháng: 'all' | 'YYYY-MM' | 'none' (chưa có hạn)
+  const [assignMonth, setAssignMonth] = useState<string>('all');
 
   const closeStudentPanel = useCallback(() => {
     setSelectedStudent(null);
     setAssignments(EMPTY_ASSIGNMENTS);
+    setAssignMonth('all');
   }, []);
 
   const loadAssignments = useCallback((studentId: string) => {
     setAssignLoading(true);
+    setAssignMonth('all');
     getStudentAssignments(studentId)
       .then((res) => {
         if (res.success) setAssignments(res.data);
@@ -121,6 +129,40 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
       .catch(() => setAssignments(EMPTY_ASSIGNMENTS))
       .finally(() => setAssignLoading(false));
   }, []);
+
+  // Panel chỉ hiện công việc đã ở trạng thái 'Kết thúc' (bỏ Nháp/Đã gửi)
+  const finishedAssignments = useMemo(
+    () => assignments.items.filter((it) => it.task_status === 'Kết thúc'),
+    [assignments.items]
+  );
+
+  // Tổng số công việc theo từng tháng (dựa vào deadline) — nuôi menu chọn tháng/năm
+  const assignmentMonths = useMemo(() => {
+    const counters = new Map<string, number>();
+    for (const it of finishedAssignments) {
+      const d = it.deadline ? dayjs(it.deadline) : null;
+      const key = d && d.isValid() ? d.format('YYYY-MM') : 'none';
+      counters.set(key, (counters.get(key) || 0) + 1);
+    }
+    return Array.from(counters.entries())
+      .sort((a, b) => (a[0] === 'none' ? 1 : b[0] === 'none' ? -1 : b[0].localeCompare(a[0])))
+      .map(([key, count]) => ({
+        value: key,
+        count,
+        label: key === 'none'
+          ? `Chưa có hạn (${count})`
+          : `Tháng ${key.slice(5, 7)}/${key.slice(0, 4)} (${count})`,
+      }));
+  }, [finishedAssignments]);
+
+  const visibleAssignments = useMemo(() => {
+    if (assignMonth === 'all') return finishedAssignments;
+    return finishedAssignments.filter((it) => {
+      const d = it.deadline ? dayjs(it.deadline) : null;
+      const key = d && d.isValid() ? d.format('YYYY-MM') : 'none';
+      return key === assignMonth;
+    });
+  }, [finishedAssignments, assignMonth]);
 
   // Click ra ngoài cụm bảng + chi tiết thì đóng panel, bảng về full như cũ
   // Bỏ qua click trong portal của antd (dropdown Select...) để thao tác không bị thoát panel
@@ -161,7 +203,13 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
     setLoading(true);
     try {
       const res = await getStudents();
-      if (res.success) setStudents(res.data);
+      if (res.success) {
+        setStudents(res.data);
+        // Giữ panel chi tiết đồng bộ với dữ liệu mới (VD: vừa đồng bộ từ DLU)
+        setSelectedStudent(prev => prev
+          ? (res.data.find((s: Student) => s.StudentID === prev.StudentID) || null)
+          : null);
+      }
     } catch {
       message.error('Không thể tải dữ liệu sinh viên');
     } finally {
@@ -175,7 +223,13 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
       .then(() => { if (isMounted) return loadStudents(); })
       .catch(() => undefined);
     return () => { isMounted = false; };
-  }, [loadStudents]);
+  }, [loadStudents, refreshKey]);
+
+  // Sau mỗi thay đổi: báo cha tăng refreshKey để mọi tab (GVCN, lớp học) cùng tải lại
+  const refreshData = useCallback(() => {
+    if (onDataChanged) onDataChanged();
+    else loadStudents();
+  }, [onDataChanged, loadStudents]);
 
   const filteredStudents = useMemo(() => {
     return students.filter((student) => {
@@ -224,7 +278,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
     if (res.success) {
       message.success(`${editingStudentId ? 'Cập nhật' : 'Thêm'} sinh viên thành công!`);
       setIsFormVisible(false);
-      loadStudents();
+      refreshData();
     } else message.error('Lỗi khi lưu thông tin sinh viên');
   };
 
@@ -235,7 +289,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
       await Promise.all(selectedRowKeys.map(id => deleteStudent(id as string)));
       message.success(`Đã xóa thành công ${selectedRowKeys.length} sinh viên`);
       setSelectedRowKeys([]);
-      loadStudents();
+      refreshData();
     } catch {
       message.error('Có lỗi xảy ra khi xóa nhiều sinh viên');
     } finally {
@@ -343,7 +397,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
       await deleteStudent(id);
       message.success('Đã xóa sinh viên');
       closeStudentPanel();
-      loadStudents();
+      refreshData();
     } catch {
       message.error('Có lỗi xảy ra khi xóa sinh viên');
     } finally {
@@ -454,28 +508,52 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
               <Descriptions.Item label="Thường trú" span={2}>{selectedStudent.PermanentResidence || '---'}</Descriptions.Item>
             </Descriptions>
 
-            <Divider style={{ fontSize: 13, color: '#237804', margin: '14px 0 8px' }}>
-              Công việc được phân công ({assignments.total})
-            </Divider>
+            <div style={{ margin: '14px 0 8px' }}>
+              <div style={{ fontSize: 13, color: '#237804', fontWeight: 600, marginBottom: 8 }}>
+                Công việc đã kết thúc ({visibleAssignments.length}/{finishedAssignments.length})
+              </div>
+              {/* Menu chọn tháng/năm (dạng nút, không dùng dropdown) */}
+              <Space size={[6, 6]} wrap>
+                {[
+                  { value: 'all', label: `Tất cả (${finishedAssignments.length})` },
+                  ...assignmentMonths,
+                ].map((opt) => {
+                  const active = assignMonth === opt.value;
+                  return (
+                    <Button
+                      key={opt.value}
+                      size="small"
+                      type={active ? 'primary' : 'default'}
+                      disabled={finishedAssignments.length === 0}
+                      onClick={() => setAssignMonth(opt.value)}
+                      style={active ? { borderRadius: 14 } : { borderRadius: 14, color: '#237804', borderColor: '#b7eb8f' }}
+                    >
+                      {opt.label}
+                    </Button>
+                  );
+                })}
+              </Space>
+            </div>
             {assignLoading ? (
               <div style={{ textAlign: 'center', padding: 12 }}><Spin size="small" /></div>
-            ) : assignments.total === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa được phân công công việc nào" style={{ margin: '4px 0 8px' }} />
+            ) : finishedAssignments.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có công việc nào đã kết thúc" style={{ margin: '4px 0 8px' }} />
+            ) : visibleAssignments.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc nào trong tháng đã chọn" style={{ margin: '4px 0 8px' }} />
             ) : (
               <List
                 size="small"
                 bordered
-                dataSource={assignments.items}
+                dataSource={visibleAssignments}
                 renderItem={(it) => {
                   const time = it.deadline
                     ? new Date(it.deadline).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' })
                     : 'Không có hạn';
-                  const color = it.task_status === 'Kết thúc' ? 'green' : it.task_status === 'Đã gửi' ? 'blue' : 'default';
                   return (
                     <List.Item
                       style={{ padding: '6px 10px' }}
                       actions={[
-                        <Tag key="status" color={color} style={{ margin: 0 }}>{it.task_status}</Tag>,
+                        <Tag key="status" color="green" style={{ margin: 0 }}>Kết thúc</Tag>,
                       ]}
                     >
                       <div
@@ -638,9 +716,12 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
 interface TeacherListProps {
   searchText: string;
   onOpenClassStudents?: (classCode: string) => void;
+  // Cha tăng số này khi tab khác (lớp học / sinh viên) thay đổi dữ liệu → tự tải lại
+  refreshKey?: number;
+  onDataChanged?: () => void;
 }
 
-const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStudents }) => {
+const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStudents, refreshKey = 0, onDataChanged }) => {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -680,7 +761,12 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStuden
     Promise.resolve()
       .then(() => loadTeachers())
       .catch(() => undefined);
-  }, [loadTeachers]);
+  }, [loadTeachers, refreshKey]);
+
+  const refreshData = useCallback(() => {
+    if (onDataChanged) onDataChanged();
+    else loadTeachers();
+  }, [onDataChanged, loadTeachers]);
 
   // Gom lớp phụ trách & sĩ số theo từng GVCN
   const classCountByTeacher = useMemo(() => {
@@ -734,7 +820,7 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStuden
     if (res.success) {
       message.success(`${editingId ? 'Cập nhật' : 'Thêm'} giảng viên thành công!`);
       setIsModalVisible(false);
-      loadTeachers();
+      refreshData();
     } else message.error('Lỗi khi lưu thông tin');
   };
 
@@ -745,7 +831,7 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStuden
       await Promise.all(selectedRowKeys.map(id => deleteTeacher(id as number)));
       message.success(`Đã xóa thành công ${selectedRowKeys.length} giảng viên`);
       setSelectedRowKeys([]);
-      loadTeachers();
+      refreshData();
     } catch {
       message.error('Có lỗi xảy ra khi xóa giảng viên');
     } finally {
@@ -765,7 +851,7 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStuden
       await deleteTeacher(id);
       message.success('Đã xóa giảng viên');
       setSelectedTeacher(null);
-      loadTeachers();
+      refreshData();
     } catch {
       message.error('Có lỗi xảy ra khi xóa giảng viên');
     } finally {
@@ -987,9 +1073,12 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStuden
 interface ClassManagementProps {
   searchText: string;
   onOpenClassStudents?: (classCode: string) => void;
+  // Cha tăng số này khi tab khác (GVCN / sinh viên) thay đổi dữ liệu → tự tải lại
+  refreshKey?: number;
+  onDataChanged?: () => void;
 }
 
-const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenClassStudents }) => {
+const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenClassStudents, refreshKey = 0, onDataChanged }) => {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -1034,7 +1123,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenCla
     Promise.resolve()
       .then(() => loadData())
       .catch(() => undefined);
-  }, [loadData]);
+  }, [loadData, refreshKey]);
+
+  const refreshData = useCallback(() => {
+    if (onDataChanged) onDataChanged();
+    else loadData();
+  }, [onDataChanged, loadData]);
 
   // Thống kê sĩ số, nam/nữ, lớp trưởng theo từng lớp
   const classStatsMap = useMemo(() => {
@@ -1069,7 +1163,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenCla
     const res = await assignTeacherToClass(classCode, teacherId ?? null);
     if (res.success) {
       message.success(`Đã cập nhật GVCN cho lớp ${classCode}`);
-      loadData();
+      refreshData();
     }
   };
 
@@ -1079,7 +1173,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenCla
       const res = await syncStudentsByClass(classCode);
       if (res.success) {
         message.success(`Đã đồng bộ ${res.data.length} sinh viên lớp ${classCode}`);
-        loadData();
+        refreshData();
       } else {
         message.error(res.message || 'Lỗi đồng bộ');
       }
@@ -1098,13 +1192,13 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenCla
     if (res.success) {
       message.success(`${editingCode ? 'Cập nhật' : 'Thêm'} lớp học thành công!`);
       setIsModalVisible(false);
-      loadData();
+      refreshData();
     } else message.error('Lỗi khi lưu lớp học');
   };
 
   const handleDelete = async (classCode: string) => {
     const res = await deleteClass(classCode);
-    if (res.success) { message.success('Xóa thành công!'); loadData(); }
+    if (res.success) { message.success('Xóa thành công!'); refreshData(); }
   };
 
   const handleDeleteAndClose = async (classCode: string) => {
@@ -1342,7 +1436,11 @@ const AcademicManagement: React.FC = () => {
   const [searchText, setSearchText] = useState<string>('');
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [isSyncing, setIsSyncing] = useState(false);
-  
+  // Mỗi lần dữ liệu thay đổi ở 1 tab → tăng số này để cả 3 tab tự tải lại
+  // (AntD Tabs giữ tab đã mount nên trước đây dữ liệu tab khác bị cũ)
+  const [dataVersion, setDataVersion] = useState(0);
+  const bumpDataVersion = useCallback(() => setDataVersion((v) => v + 1), []);
+
   // Hàm trigger xuất Excel được truyền từ component con lên
   const [triggerExport, setTriggerExport] = useState<(() => void) | null>(null);
 
@@ -1357,8 +1455,7 @@ const AcademicManagement: React.FC = () => {
         const res = await syncStudentsByClass(selectedClass);
         if (res.success) {
           message.success(`Đồng bộ thành công ${res.data.length} sinh viên lớp ${selectedClass}`);
-          // Bạn có thể kích hoạt reload data tại đây nếu dùng Redux/Context, 
-          // Hoặc thiết kế thêm 1 flag refresh data truyền xuống con.
+          bumpDataVersion();
         } else {
           message.error(res.message || 'Lỗi đồng bộ dữ liệu');
         }
@@ -1435,17 +1532,39 @@ const AcademicManagement: React.FC = () => {
           { 
             key: '1', 
             label: 'Danh sách Sinh viên', 
-            children: <StudentList searchText={searchText} selectedClass={selectedClass} onExportAction={setTriggerExport} /> 
+            children: (
+              <StudentList
+                searchText={searchText}
+                selectedClass={selectedClass}
+                onExportAction={setTriggerExport}
+                refreshKey={dataVersion}
+                onDataChanged={bumpDataVersion}
+              />
+            )
           },
           { 
             key: '2', 
             label: 'Giảng viên Chủ nhiệm', 
-            children: <TeacherList searchText={searchText} onOpenClassStudents={(code) => { setSelectedClass(code); setActiveTab('1'); }} /> 
+            children: (
+              <TeacherList
+                searchText={searchText}
+                onOpenClassStudents={(code) => { setSelectedClass(code); setActiveTab('1'); }}
+                refreshKey={dataVersion}
+                onDataChanged={bumpDataVersion}
+              />
+            )
           },
           { 
             key: '3', 
             label: 'Quản lý Lớp học', 
-            children: <ClassManagement searchText={searchText} onOpenClassStudents={(code) => { setSelectedClass(code); setActiveTab('1'); }} /> 
+            children: (
+              <ClassManagement
+                searchText={searchText}
+                onOpenClassStudents={(code) => { setSelectedClass(code); setActiveTab('1'); }}
+                refreshKey={dataVersion}
+                onDataChanged={bumpDataVersion}
+              />
+            )
           }
         ]} 
       />
