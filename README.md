@@ -2,7 +2,6 @@
 
 Xây dựng website số hóa quy trình làm việc của công tác sinh viên.
 
-- Sản phẩm: https://dacn-ctsv.netlify.app
 - Backend: Node.js + Express (`backend/`, cổng 5000)
 - Frontend: React 19 + TypeScript + Vite + Ant Design (`frontend/`, cổng 5173)
 - Database: PostgreSQL trên Supabase
