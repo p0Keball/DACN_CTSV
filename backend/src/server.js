@@ -126,6 +126,63 @@ app.post('/api/auth/change-password', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+const { encryptSecret, decryptSecret } = require('./services/mail.service');
+
+// Lấy cấu hình SMTP cá nhân của 1 user (nếu đã cài), ngược lại trả null để dùng .env
+async function getUserSmtpConfig(userId) {
+  if (!userId) return null;
+  const r = await pool.query('SELECT smtp_user, smtp_pass_enc, smtp_from FROM users WHERE id = $1', [userId]);
+  const row = r.rows[0];
+  if (!row || !row.smtp_user || !row.smtp_pass_enc) return null;
+  const pass = decryptSecret(row.smtp_pass_enc);
+  if (!pass) return null;
+  return { user: row.smtp_user, pass, from: row.smtp_from || '' };
+}
+
+// Cấu hình SMTP cá nhân của chính user đang đăng nhập (mọi tài khoản đều tự cài được)
+app.get('/api/auth/smtp', async (req, res) => {
+  try {
+    const r = await pool.query('SELECT smtp_user, smtp_pass_enc, smtp_from FROM users WHERE id = $1', [req.user.id]);
+    const row = r.rows[0] || {};
+    res.json({
+      success: true,
+      data: {
+        smtp_user: row.smtp_user || '',
+        smtp_from: row.smtp_from || '',
+        has_smtp_pass: Boolean(row.smtp_pass_enc),
+        fallback_email: process.env.SMTP_USER || '',
+      },
+    });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.put('/api/auth/smtp', async (req, res) => {
+  const clear = Boolean(req.body?.clear);
+  const smtpUser = String(req.body?.smtp_user ?? '').trim();
+  const smtpPass = String(req.body?.smtp_pass ?? '').trim();
+  const smtpFrom = String(req.body?.smtp_from ?? '').trim();
+  try {
+    if (clear || !smtpUser) {
+      await pool.query(
+        'UPDATE users SET smtp_user = NULL, smtp_pass_enc = NULL, smtp_from = NULL WHERE id = $1',
+        [req.user.id]
+      );
+      return res.json({ success: true, message: 'Đã xóa cấu hình SMTP cá nhân (dùng lại mặc định của hệ thống)' });
+    }
+    const cur = await pool.query('SELECT smtp_pass_enc FROM users WHERE id = $1', [req.user.id]);
+    const existingEnc = cur.rows[0]?.smtp_pass_enc || null;
+    const nextEnc = smtpPass ? encryptSecret(smtpPass) : existingEnc;
+    if (!nextEnc) {
+      return res.status(400).json({ success: false, message: 'Vui lòng nhập Mật khẩu ứng dụng (App Password) cho Gmail cá nhân' });
+    }
+    await pool.query(
+      'UPDATE users SET smtp_user = $1, smtp_pass_enc = $2, smtp_from = $3 WHERE id = $4',
+      [smtpUser, nextEnc, smtpFrom || null, req.user.id]
+    );
+    res.json({ success: true, message: 'Đã lưu cấu hình email gửi cá nhân' });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
 // === QUẢN LÝ TÀI KHOẢN & PHÂN QUYỀN (CHỈ ADMIN) ===
 app.get('/api/users', requireRole('admin'), async (req, res) => {
   try {
@@ -457,7 +514,7 @@ async function closeExpiredTasks() {
   }
 }
 
-// 2. API lấy thống kê tổng quan số lượng công việc
+// 2. API lấy thống kê tổng quan số lượng công việc (riêng theo tài khoản đang đăng nhập)
 // 3 trạng thái: Nháp / Đã gửi / Kết thúc. "Quá hạn" không còn là trạng thái.
 app.get('/api/tasks/stats', async (req, res) => {
   try {
@@ -472,9 +529,10 @@ app.get('/api/tasks/stats', async (req, res) => {
             AND deadline <= CURRENT_TIMESTAMP + INTERVAL '3 days'
         ) AS pending,
         COUNT(*) FILTER (WHERE status = 'Kết thúc') AS completed
-      FROM tasks;
+      FROM tasks
+      WHERE created_by = $1;
     `;
-    const result = await pool.query(query);
+    const result = await pool.query(query, [req.user.id]);
     res.json({ success: true, data: result.rows[0] });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -585,7 +643,7 @@ app.put('/api/teachers/:id', async (req, res) => {
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
-app.delete('/api/teachers/:id', requireRole('admin'), async (req, res) => {
+app.delete('/api/teachers/:id', async (req, res) => {
   try {
     await pool.query('DELETE FROM teachers WHERE id=$1', [req.params.id]);
     res.json({ success: true });
@@ -621,7 +679,7 @@ app.put('/api/classes/:class_code', async (req, res) => {
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
-app.delete('/api/classes/:class_code', requireRole('admin'), async (req, res) => {
+app.delete('/api/classes/:class_code', async (req, res) => {
   try {
     await pool.query('DELETE FROM classes WHERE class_code=$1', [req.params.class_code]);
     res.json({ success: true });
@@ -658,22 +716,22 @@ app.put('/api/students/:id', async (req, res) => {
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
-app.delete('/api/students/:id', requireRole('admin'), async (req, res) => {
+app.delete('/api/students/:id', async (req, res) => {
   try {
     await pool.query('DELETE FROM students WHERE student_id=$1', [req.params.id]);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// === CRUD CÔNG VIỆC (TASKS) ===
+// === CRUD CÔNG VIỆC (TASKS) — mỗi tài khoản quản lý danh sách công việc riêng ===
 // Mới soạn lên đầu (created_at DESC). Lọc cộng dồn: ?search= (tiêu đề),
 // ?month=YYYY-MM (tháng deadline), ?assigned=1|0, ?status=, ?priority=, ?semester=, ?source=.
 app.get('/api/tasks', async (req, res) => {
   try {
     await closeExpiredTasks();
     const { search, month, assigned, status, priority, semester, source } = req.query;
-    const conds = [];
-    const params = [];
+    const conds = ['t.created_by = $1'];
+    const params = [req.user.id];
     if (search) { params.push(`%${search}%`); conds.push(`t.title ILIKE $${params.length}`); }
     if (month) { params.push(month); conds.push(`to_char(t.deadline, 'YYYY-MM') = $${params.length}`); }
     if (assigned === '1') conds.push(`EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id)`);
@@ -683,17 +741,17 @@ app.get('/api/tasks', async (req, res) => {
     if (semester) { params.push(semester); conds.push(`t.semester = $${params.length}`); }
     if (source) { params.push(source); conds.push(`t.source = $${params.length}`); }
     const result = await pool.query(
-      `SELECT t.* FROM tasks t${conds.length ? ` WHERE ${conds.join(' AND ')}` : ''} ORDER BY t.created_at DESC, t.id DESC`,
+      `SELECT t.* FROM tasks t WHERE ${conds.join(' AND ')} ORDER BY t.created_at DESC, t.id DESC`,
       params
     );
     res.json({ success: true, data: result.rows });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// Lấy 1 công việc (trang Sửa dùng — khỏi tải hết danh sách về tìm 1 cái)
+// Lấy 1 công việc (chỉ chủ sở hữu)
 app.get('/api/tasks/:id', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM tasks WHERE id = $1', [req.params.id]);
+    const result = await pool.query('SELECT * FROM tasks WHERE id = $1 AND created_by = $2', [req.params.id, req.user.id]);
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
     res.json({ success: true, data: result.rows[0] });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -703,9 +761,9 @@ app.post('/api/tasks', async (req, res) => {
   const { title, content, deadline, priority, status, source, semester, task_type, ref_doc_number, ref_issue_date, remind_before_days } = req.body;
   try {
     const result = await pool.query(
-      `INSERT INTO tasks (title, content, deadline, priority, status, source, semester, task_type, ref_doc_number, ref_issue_date, remind_before_days)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
-      [title, content, deadline, priority || 'Bình thường', status || 'Nháp', source || 'Thủ công', semester, task_type || 'ThongBaoDon', ref_doc_number || null, ref_issue_date || null, remind_before_days ?? 0]
+      `INSERT INTO tasks (title, content, deadline, priority, status, source, semester, task_type, ref_doc_number, ref_issue_date, remind_before_days, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+      [title, content, deadline, priority || 'Bình thường', status || 'Nháp', source || 'Thủ công', semester, task_type || 'ThongBaoDon', ref_doc_number || null, ref_issue_date || null, remind_before_days ?? 0, req.user.id]
     );
     res.json({ success: true, data: result.rows[0] });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -714,12 +772,13 @@ app.post('/api/tasks', async (req, res) => {
 app.put('/api/tasks/:id', async (req, res) => {
   const { title, content, deadline, priority, status, source, semester, task_type, ref_doc_number, ref_issue_date, remind_before_days } = req.body;
   try {
-    await pool.query(
+    const upd = await pool.query(
       `UPDATE tasks SET title=$1, content=$2, deadline=$3, priority=$4, status=$5, source=$6, semester=$7,
         task_type=COALESCE($8, task_type), ref_doc_number=$9, ref_issue_date=$10,
-        remind_before_days=COALESCE($11, remind_before_days), updated_at=CURRENT_TIMESTAMP WHERE id=$12`,
-      [title, content, deadline, priority, status, source, semester, task_type || null, ref_doc_number || null, ref_issue_date || null, remind_before_days ?? null, req.params.id]
+        remind_before_days=COALESCE($11, remind_before_days), updated_at=CURRENT_TIMESTAMP WHERE id=$12 AND created_by=$13`,
+      [title, content, deadline, priority, status, source, semester, task_type || null, ref_doc_number || null, ref_issue_date || null, remind_before_days ?? null, req.params.id, req.user.id]
     );
+    if ((upd.rowCount ?? 0) === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -732,19 +791,22 @@ app.put('/api/tasks/:id/status', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Trạng thái không hợp lệ' });
   }
   try {
-    const cur = await pool.query('SELECT status FROM tasks WHERE id = $1', [req.params.id]);
-    if (cur.rows.length > 0 && cur.rows[0].status === 'Nháp' && status === 'Kết thúc') {
+    const cur = await pool.query('SELECT status FROM tasks WHERE id = $1 AND created_by = $2', [req.params.id, req.user.id]);
+    if (cur.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
+    if (cur.rows[0].status === 'Nháp' && status === 'Kết thúc') {
       return res.status(400).json({ success: false, message: 'Công việc đang ở trạng thái Nháp (chưa gửi), không thể đánh dấu Kết thúc' });
     }
-    await pool.query('UPDATE tasks SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [status, req.params.id]);
+    await pool.query('UPDATE tasks SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND created_by = $3', [status, req.params.id, req.user.id]);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-app.delete('/api/tasks/:id', requireRole('admin'), async (req, res) => {
+app.delete('/api/tasks/:id', async (req, res) => {
   try {
+    const own = await pool.query('SELECT id FROM tasks WHERE id = $1 AND created_by = $2', [req.params.id, req.user.id]);
+    if (own.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
     const atts = await pool.query('SELECT id, file_url FROM task_attachments WHERE task_id = $1', [req.params.id]);
-    await pool.query('DELETE FROM tasks WHERE id=$1', [req.params.id]);
+    await pool.query('DELETE FROM tasks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     for (const a of atts.rows) await unlinkIfOrphan(a.file_url, a.id); // xóa file đĩa mồ côi theo
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -900,7 +962,7 @@ app.put('/api/cc-contacts/:id', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-app.delete('/api/cc-contacts/:id', requireRole('admin'), async (req, res) => {
+app.delete('/api/cc-contacts/:id', async (req, res) => {
   try {
     await pool.query('DELETE FROM cc_contacts WHERE id = $1', [req.params.id]);
     res.json({ success: true });
@@ -919,7 +981,7 @@ app.get('/api/tasks/:taskId/history', async (req, res) => {
 app.post('/api/tasks/:taskId/send', async (req, res) => {
   try {
     const taskId = req.params.taskId;
-    const taskRes = await pool.query('SELECT * FROM tasks WHERE id = $1', [taskId]);
+    const taskRes = await pool.query('SELECT * FROM tasks WHERE id = $1 AND created_by = $2', [taskId, req.user.id]);
     if (taskRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
     const task = taskRes.rows[0];
     const recipRes = await pool.query('SELECT * FROM task_recipients WHERE task_id = $1', [taskId]);
@@ -1042,12 +1104,14 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     }
 
     try {
+      const smtpConfig = await getUserSmtpConfig(req.user.id);
       await require('./services/mail.service').sendMail({
         to: toList,
         cc: ccList,
         subject: task.title,
         html: mailHtml,
         attachments: mailAttachments,
+        smtpConfig,
       });
     } catch (mailErr) {
       return res.status(502).json({ success: false, message: mailErr.message });
@@ -1100,10 +1164,12 @@ async function runReminders() {
       // Chỉ nhắc khi còn thời gian (chưa quá hạn) và đã vào cửa sổ "nhắc trước N ngày".
       if (remindMs <= 0 || msLeft <= 0 || msLeft > remindMs) { out.skipped += 1; continue; }
       const subject = `[Nhắc hạn] ${task.title}`;
+      const smtpConfig = task.created_by ? await getUserSmtpConfig(task.created_by) : null;
       await sendMail({
         to: recipRes.rows.map(r => r.recipient_email),
         subject,
         html: reminderHtml(task),
+        smtpConfig,
       });
       for (const r of recipRes.rows) {
         await pool.query(
@@ -1333,12 +1399,15 @@ async function syncEofficeAttachments(taskId, doc, req) {
   return out;
 }
 
-// Tạo công việc từ 1 văn bản eOffice + tải file đính kèm về local.
-// Nếu văn bản đã tạo công việc rồi thì KHÔNG tạo mới, chỉ đồng bộ file còn thiếu.
+// Tạo công việc từ 1 văn bản eOffice + tải file đính kèm (riêng cho từng tài khoản).
+// Nếu tài khoản này đã tạo công việc từ văn bản đó rồi thì KHÔNG tạo mới, chỉ đồng bộ file còn thiếu.
 app.post('/api/eoffice/documents/:id/create-task', async (req, res) => {
   try {
     const doc = await eoffice.getDocumentDetail(req.params.id);
-    const existing = await pool.query('SELECT * FROM tasks WHERE eoffice_id = $1', [doc.id]);
+    const existing = await pool.query(
+      'SELECT * FROM tasks WHERE eoffice_id = $1 AND created_by = $2',
+      [doc.id, req.user.id]
+    );
     let task;
     let existed = false;
     if (existing.rows.length > 0) {
@@ -1348,9 +1417,9 @@ app.post('/api/eoffice/documents/:id/create-task', async (req, res) => {
       const refNo = doc.outboundNumber || doc.documentNumber || '';
       const title = (doc.summaryText || 'Văn bản eOffice').slice(0, 255);
       const taskRes = await pool.query(
-        `INSERT INTO tasks (title, content, priority, status, source, task_type, ref_doc_number, ref_issue_date, eoffice_id)
-         VALUES ($1, $2, 'Bình thường', 'Nháp', 'E-Office', 'ThongBaoDon', $3, $4, $5) RETURNING *`,
-        [title, doc.summaryText || '', refNo || null, doc.createdAt ? new Date(doc.createdAt) : null, doc.id]
+        `INSERT INTO tasks (title, content, priority, status, source, task_type, ref_doc_number, ref_issue_date, eoffice_id, created_by)
+         VALUES ($1, $2, 'Bình thường', 'Nháp', 'E-Office', 'ThongBaoDon', $3, $4, $5, $6) RETURNING *`,
+        [title, doc.summaryText || '', refNo || null, doc.createdAt ? new Date(doc.createdAt) : null, doc.id, req.user.id]
       );
       task = taskRes.rows[0];
     }
@@ -1462,7 +1531,7 @@ app.post('/api/tasks/:taskId/draft-email', async (req, res) => {
 // === TỦ HỒ SƠ (tab Hồ sơ): gom file theo tháng tạo công việc ===
 // File vào task_attachments (upload tay, link Drive, sau này sync eOffice)
 // tự hiện ở đây — không cần ghi thêm chỗ nào khác.
-// 1. Thư viện nhóm theo tháng (chỉ task có file)
+// 1. Thư viện nhóm theo tháng (chỉ task của tài khoản đang đăng nhập)
 app.get('/api/files/library', async (req, res) => {
   try {
     const result = await pool.query(
@@ -1471,8 +1540,10 @@ app.get('/api/files/library', async (req, res) => {
               COUNT(a.id) AS file_count
        FROM tasks t
        JOIN task_attachments a ON a.task_id = t.id
+       WHERE t.created_by = $1
        GROUP BY 1, t.id, t.title, t.created_at, t.source
-       ORDER BY 1 DESC, t.created_at DESC, t.id DESC`
+       ORDER BY 1 DESC, t.created_at DESC, t.id DESC`,
+      [req.user.id]
     );
     const months = [];
     for (const row of result.rows) {
@@ -1489,8 +1560,8 @@ app.get('/api/files/search', async (req, res) => {
   const q = `%${req.query.q || ''}%`;
   const { type, source } = req.query;
   try {
-    const conds = ['(a.file_name ILIKE $1 OR t.title ILIKE $1)'];
-    const params = [q];
+    const conds = ['t.created_by = $1', '(a.file_name ILIKE $2 OR t.title ILIKE $2)'];
+    const params = [req.user.id, q];
     if (type === 'pdf') conds.push(`(a.file_type ILIKE '%pdf%' OR a.file_name ILIKE '%.pdf')`);
     else if (type === 'word') conds.push(`(a.file_type ILIKE '%word%' OR a.file_name ILIKE '%.doc%')`);
     else if (type === 'excel') conds.push(`(a.file_type ILIKE '%sheet%' OR a.file_name ILIKE '%.xls%')`);
@@ -1519,8 +1590,8 @@ app.get('/api/reports/tasks', async (req, res) => {
   const { from, to } = req.query;
   try {
     await closeExpiredTasks();
-    const conds = ['deadline IS NOT NULL'];
-    const params = [];
+    const conds = ['created_by = $1', 'deadline IS NOT NULL'];
+    const params = [req.user.id];
     if (from) { params.push(from); conds.push(`deadline >= $${params.length}`); }
     if (to) { params.push(to); conds.push(`deadline <= $${params.length}`); }
     const result = await pool.query(
@@ -1543,7 +1614,8 @@ app.get('/api/reports/tasks', async (req, res) => {
 app.get('/api/reports/semesters', async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT DISTINCT semester FROM tasks WHERE semester IS NOT NULL AND semester != '' ORDER BY semester DESC`
+      `SELECT DISTINCT semester FROM tasks WHERE created_by = $1 AND semester IS NOT NULL AND semester != '' ORDER BY semester DESC`,
+      [req.user.id]
     );
     res.json({ success: true, data: result.rows.map(r => r.semester) });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -1560,7 +1632,7 @@ app.get('/api/reports/participation', async (req, res) => {
   const hasFilter = !!(semester || from || to);
   try {
     const conds = [];
-    const params = [semester, from, to];
+    const params = [semester, from, to, req.user.id];
     if (classCode) {
       params.push(classCode);
       conds.push(`s.class_id = $${params.length}`);
@@ -1577,6 +1649,7 @@ app.get('/api/reports/participation', async (req, res) => {
        LEFT JOIN task_assignments ta ON ta.student_id = s.student_id
          AND EXISTS (
            SELECT 1 FROM tasks t WHERE t.id = ta.task_id
+             AND t.created_by = $4
              AND ($1::text IS NULL OR t.semester = $1)
              AND ($2::date IS NULL OR t.deadline >= $2)
              AND ($3::date IS NULL OR t.deadline <= $3)
@@ -1613,6 +1686,7 @@ app.get('/api/reports/participation-by-class', async (req, res) => {
        LEFT JOIN task_assignments ta ON ta.student_id = s.student_id
          AND EXISTS (
            SELECT 1 FROM tasks k WHERE k.id = ta.task_id
+             AND k.created_by = $4
              AND ($1::text IS NULL OR k.semester = $1)
              AND ($2::date IS NULL OR k.deadline >= $2)
              AND ($3::date IS NULL OR k.deadline <= $3)
@@ -1620,7 +1694,7 @@ app.get('/api/reports/participation-by-class', async (req, res) => {
        GROUP BY c.class_code, c.class_name, t.full_name
        ${hasFilter ? 'HAVING COUNT(ta.id) > 0' : ''}
        ORDER BY c.class_code`,
-      [semester, from, to]
+      [semester, from, to, req.user.id]
     );
     res.json({ success: true, data: result.rows, semester, from, to });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -1635,8 +1709,8 @@ app.get('/api/reports/performance', async (req, res) => {
   const semester = req.query.semester || null;
   try {
     await closeExpiredTasks();
-    const conds = ['t.deadline IS NOT NULL'];
-    const params = [];
+    const conds = ['t.created_by = $1', 't.deadline IS NOT NULL'];
+    const params = [req.user.id];
     if (from) { params.push(from); conds.push(`t.deadline >= $${params.length}`); }
     if (to) { params.push(to); conds.push(`t.deadline <= $${params.length}`); }
     if (semester) { params.push(semester); conds.push(`t.semester = $${params.length}`); }

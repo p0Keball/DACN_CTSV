@@ -63,11 +63,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     status VARCHAR(30) DEFAULT 'Nháp', -- 3 trạng thái: Nháp / Đã gửi / Kết thúc (Đã gửi tự -> Kết thúc khi quá deadline)
     source VARCHAR(50) DEFAULT 'Thủ công', -- E-Office, Thủ công, OCR PDF
     semester VARCHAR(20),                 -- Học kỳ (VD: HK1 2026-2027)
-    eoffice_id VARCHAR(100),              -- Id văn bản eOffice gốc: dedupe, bấm "Tạo công việc" lại không nhân đôi task
+    eoffice_id VARCHAR(100),              -- Id văn bản eOffice gốc: dedupe theo từng user
+    created_by INT REFERENCES users(id) ON DELETE SET NULL, -- Chủ sở hữu công việc (mỗi tài khoản có danh sách riêng)
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (eoffice_id)                   -- 1 văn bản eOffice chỉ tạo 1 công việc
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_eoffice_user_key ON tasks (eoffice_id, created_by) WHERE eoffice_id IS NOT NULL;
 ```
 
 ## 5. Bảng Phân công Sinh viên tham gia Công việc / Sự kiện (Để tính ĐRL)
@@ -126,7 +127,10 @@ CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
     username VARCHAR(50) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
-    role VARCHAR(20) DEFAULT 'admin',
+    role VARCHAR(20) DEFAULT 'admin',     -- 'admin' (quản lý tài khoản) | 'staff' (trợ lý CTSV)
+    smtp_user VARCHAR(150),               -- Gmail SMTP cá nhân (tùy chọn; trống thì dùng .env)
+    smtp_pass_enc TEXT,                   -- App Password đã mã hóa AES-256-GCM
+    smtp_from VARCHAR(200),               -- Tên hiển thị khi gửi (tùy chọn)
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 ```

@@ -122,7 +122,7 @@ const Header: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '1.2' }}>
               <Text strong>{username}</Text>
               <Text type="secondary" style={{ fontSize: '12px' }}>
-                {role === 'admin' ? 'Quản trị viên' : 'Cán bộ CTSV'}
+                {role === 'admin' ? 'Quản trị viên' : 'Trợ lý CTSV'}
               </Text>
             </div>
             <DownOutlined style={{ fontSize: '12px', color: '#8c8c8c' }} />

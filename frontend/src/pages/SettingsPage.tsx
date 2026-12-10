@@ -5,11 +5,12 @@ import {
 } from 'antd';
 import {
   LockOutlined, UserAddOutlined, EditOutlined, DeleteOutlined,
-  SafetyOutlined, TeamOutlined,
+  SafetyOutlined, TeamOutlined, MailOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  changePassword, getMe, getUsers, addUser, updateUser, deleteUser,
+  changePassword, getMe, getMySmtp, saveMySmtp,
+  getUsers, addUser, updateUser, deleteUser,
 } from '../services/api';
 
 const { Title, Text } = Typography;
@@ -23,10 +24,10 @@ interface UserRow {
 
 const ROLE_OPTIONS = [
   { value: 'admin', label: 'Quản trị viên (admin)' },
-  { value: 'staff', label: 'Cán bộ CTSV (staff)' },
+  { value: 'staff', label: 'Trợ lý CTSV (staff)' },
 ];
 
-const roleLabel = (role?: string) => (role === 'admin' ? 'Quản trị viên' : 'Cán bộ CTSV');
+const roleLabel = (role?: string) => (role === 'admin' ? 'Quản trị viên' : 'Trợ lý CTSV');
 
 const SettingsPage: React.FC = () => {
   const [me, setMe] = useState<{ id?: number; username: string; role: string }>({
@@ -34,7 +35,17 @@ const SettingsPage: React.FC = () => {
     role: localStorage.getItem('ctsv_role') || 'admin',
   });
 
-  // Tab 1: Đổi mật khẩu
+  // Tab 1: Email gửi cá nhân (SMTP)
+  const [smtpForm] = Form.useForm();
+  const [smtpSaving, setSmtpSaving] = useState(false);
+  const [smtpInfo, setSmtpInfo] = useState<{ smtp_user: string; smtp_from: string; has_smtp_pass: boolean; fallback_email: string }>({
+    smtp_user: '',
+    smtp_from: '',
+    has_smtp_pass: false,
+    fallback_email: '',
+  });
+
+  // Tab 2: Đổi mật khẩu
   const [pwForm] = Form.useForm();
   const [pwSaving, setPwSaving] = useState(false);
 
@@ -58,7 +69,68 @@ const SettingsPage: React.FC = () => {
         }
       })
       .catch(() => undefined);
-  }, []);
+    getMySmtp()
+      .then((res) => {
+        if (res.success && res.data) {
+          setSmtpInfo(res.data);
+          smtpForm.setFieldsValue({
+            smtp_user: res.data.smtp_user || '',
+            smtp_from: res.data.smtp_from || '',
+            smtp_pass: '',
+          });
+        }
+      })
+      .catch(() => undefined);
+  }, [smtpForm]);
+
+  const handleSaveSmtp = async (values: { smtp_user?: string; smtp_pass?: string; smtp_from?: string }) => {
+    setSmtpSaving(true);
+    try {
+      const res = await saveMySmtp({
+        smtp_user: (values.smtp_user || '').trim(),
+        smtp_pass: (values.smtp_pass || '').trim(),
+        smtp_from: (values.smtp_from || '').trim(),
+      });
+      if (res.success) {
+        message.success(res.message || 'Đã lưu cấu hình email');
+        const fresh = await getMySmtp();
+        if (fresh.success && fresh.data) {
+          setSmtpInfo(fresh.data);
+          smtpForm.setFieldsValue({
+            smtp_user: fresh.data.smtp_user || '',
+            smtp_from: fresh.data.smtp_from || '',
+            smtp_pass: '',
+          });
+        }
+      } else {
+        message.error(res.message || 'Không lưu được cấu hình email');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Không lưu được cấu hình email');
+    } finally {
+      setSmtpSaving(false);
+    }
+  };
+
+  const handleClearSmtp = async () => {
+    setSmtpSaving(true);
+    try {
+      const res = await saveMySmtp({ clear: true });
+      if (res.success) {
+        message.success(res.message || 'Đã chuyển về email mặc định của hệ thống');
+        const fresh = await getMySmtp();
+        if (fresh.success && fresh.data) {
+          setSmtpInfo(fresh.data);
+          smtpForm.setFieldsValue({ smtp_user: '', smtp_from: '', smtp_pass: '' });
+        }
+      }
+    } catch {
+      message.error('Không xóa được cấu hình email');
+    } finally {
+      setSmtpSaving(false);
+    }
+  };
 
   const loadUsers = useCallback(async () => {
     if (!isAdmin) return;
@@ -183,6 +255,67 @@ const SettingsPage: React.FC = () => {
 
   const tabItems = [
     {
+      key: 'smtp',
+      label: <span><MailOutlined /> Email gửi cá nhân (SMTP)</span>,
+      children: (
+        <div style={{ maxWidth: 540 }}>
+          <Alert
+            type={smtpInfo.smtp_user && smtpInfo.has_smtp_pass ? 'success' : 'info'}
+            showIcon
+            style={{ marginBottom: 16 }}
+            message={
+              smtpInfo.smtp_user && smtpInfo.has_smtp_pass
+                ? `Đang gửi mail bằng Gmail cá nhân: ${smtpInfo.smtp_user}`
+                : `Đang dùng email mặc định của hệ thống${smtpInfo.fallback_email ? ` (${smtpInfo.fallback_email})` : ''}`
+            }
+            description="Mỗi tài khoản có thể tự cấu hình Gmail + Mật khẩu ứng dụng (App Password 16 ký tự từ Google Account) để gửi email công việc và nhắc hạn bằng đúng địa chỉ của mình. Mật khẩu được mã hóa AES-256 trước khi lưu."
+          />
+          <Form form={smtpForm} layout="vertical" onFinish={handleSaveSmtp}>
+            <Form.Item
+              name="smtp_user"
+              label="Địa chỉ Gmail gửi đi"
+              rules={[
+                { required: true, message: 'Nhập địa chỉ Gmail' },
+                { type: 'email', message: 'Email không hợp lệ' },
+              ]}
+            >
+              <Input placeholder="vd: trolyctsv.a@gmail.com" />
+            </Form.Item>
+            <Form.Item
+              name="smtp_pass"
+              label={
+                smtpInfo.has_smtp_pass
+                  ? 'Mật khẩu ứng dụng (App Password — bỏ trống nếu giữ nguyên)'
+                  : 'Mật khẩu ứng dụng (App Password Google)'
+              }
+              rules={smtpInfo.has_smtp_pass ? [] : [{ required: true, message: 'Nhập Mật khẩu ứng dụng Google' }]}
+            >
+              <Input.Password
+                placeholder={smtpInfo.has_smtp_pass ? 'Đã lưu — nhập mới nếu muốn thay đổi' : '16 ký tự App Password'}
+                autoComplete="off"
+              />
+            </Form.Item>
+            <Form.Item name="smtp_from" label="Tên hiển thị khi gửi (không bắt buộc)">
+              <Input placeholder="vd: Trợ lý CTSV - Nguyễn Văn A" />
+            </Form.Item>
+            <Space>
+              <Button type="primary" htmlType="submit" loading={smtpSaving}>
+                Lưu cấu hình email
+              </Button>
+              {smtpInfo.smtp_user && (
+                <Popconfirm
+                  title="Xóa cấu hình Gmail cá nhân và dùng lại email mặc định của hệ thống?"
+                  onConfirm={handleClearSmtp}
+                >
+                  <Button danger loading={smtpSaving}>Dùng mặc định hệ thống</Button>
+                </Popconfirm>
+              )}
+            </Space>
+          </Form>
+        </div>
+      ),
+    },
+    {
       key: 'password',
       label: <span><LockOutlined /> Đổi mật khẩu</span>,
       children: (
@@ -250,10 +383,10 @@ const SettingsPage: React.FC = () => {
                   description={
                     <div style={{ fontSize: 13 }}>
                       <div>
-                        <strong>Quản trị viên (admin):</strong> Toàn quyền hệ thống, bao gồm quản lý tài khoản & phân quyền và xóa dữ liệu (công việc, GVCN, lớp học, sinh viên, danh bạ CC).
+                        <strong>Quản trị viên (admin):</strong> Toàn quyền nghiệp vụ giống Trợ lý CTSV và <strong>độc quyền quản lý tạo, sửa, xóa tài khoản</strong>.
                       </div>
                       <div>
-                        <strong>Cán bộ CTSV (staff):</strong> Được dùng toàn bộ nghiệp vụ hằng ngày (soạn/gửi mail, đồng bộ DLU & eOffice, phân công SV, xem hồ sơ, xuất báo cáo, đổi mật khẩu cá nhân), không được quản lý tài khoản hay xóa dữ liệu gốc.
+                        <strong>Trợ lý CTSV (staff):</strong> Toàn quyền nghiệp vụ hằng ngày (soạn/gửi mail bằng SMTP cá nhân hoặc hệ thống, sửa danh bạ người nhận &amp; CC, quản lý SV/Lớp/GVCN, đồng bộ eOffice/DLU, xem hồ sơ &amp; báo cáo). <strong>Mỗi tài khoản có danh sách công việc riêng biệt</strong>, đồng bộ eOffice độc lập.
                       </div>
                     </div>
                   }

@@ -54,7 +54,6 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   const [fSemester, setFSemester] = useState<string | undefined>(undefined);
   const [fSource, setFSource] = useState<string | undefined>(undefined);
   const [semesters, setSemesters] = useState<string[]>([]);
-  const isAdmin = (localStorage.getItem('ctsv_role') || 'admin') === 'admin';
 
   useEffect(() => {
     getSemesters()
@@ -275,20 +274,9 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
             />
           )}
           <Button type="link" icon={<EditOutlined />} onClick={(e) => { e.stopPropagation(); onEdit(record); }} />
-          {isAdmin ? (
-            <Popconfirm title="Xóa công việc này?" onConfirm={() => handleDelete(record.id)}>
-              <Button type="link" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()} />
-            </Popconfirm>
-          ) : (
-            <Button
-              type="link"
-              danger
-              disabled
-              icon={<DeleteOutlined />}
-              title="Chỉ Quản trị viên mới có quyền xóa công việc"
-              onClick={(e) => e.stopPropagation()}
-            />
-          )}
+          <Popconfirm title="Xóa công việc này?" onConfirm={() => handleDelete(record.id)}>
+            <Button type="link" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()} />
+          </Popconfirm>
         </Space>
       )
     }

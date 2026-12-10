@@ -47,6 +47,9 @@ export const login = async (username: string, password: string) =>
 export const getMe = async () => (await axios.get(`${API_BASE_URL}/auth/me`)).data;
 export const changePassword = async (currentPassword: string, newPassword: string) =>
   (await axios.post(`${API_BASE_URL}/auth/change-password`, { currentPassword, newPassword })).data;
+export const getMySmtp = async () => (await axios.get(`${API_BASE_URL}/auth/smtp`)).data;
+export const saveMySmtp = async (data: { smtp_user?: string; smtp_pass?: string; smtp_from?: string; clear?: boolean }) =>
+  (await axios.put(`${API_BASE_URL}/auth/smtp`, data)).data;
 export const logout = () => {
   localStorage.removeItem('ctsv_token');
   localStorage.removeItem('ctsv_user');
