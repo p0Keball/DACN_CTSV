@@ -154,4 +154,53 @@ export const addCcContact = async (data: object) => (await axios.post(`${API_BAS
 export const updateCcContact = async (id: number, data: object) => (await axios.put(`${API_BASE_URL}/cc-contacts/${id}`, data)).data;
 export const deleteCcContact = async (id: number) => (await axios.delete(`${API_BASE_URL}/cc-contacts/${id}`)).data;
 
+// Module Hoạt động (Khoa, Danh mục, Hoạt động, Đợt tổ chức, Đăng ký, Minh chứng, Báo cáo)
+export const getFaculties = async () => (await axios.get(`${API_BASE_URL}/faculties`)).data;
+export const addFaculty = async (data: Record<string, unknown>) => (await axios.post(`${API_BASE_URL}/faculties`, data)).data;
+export const updateFaculty = async (id: number, data: Record<string, unknown>) => (await axios.put(`${API_BASE_URL}/faculties/${id}`, data)).data;
+export const deleteFaculty = async (id: number) => (await axios.delete(`${API_BASE_URL}/faculties/${id}`)).data;
+
+export const getActivityCategories = async () => (await axios.get(`${API_BASE_URL}/activity-categories`)).data;
+export const addActivityCategory = async (data: Record<string, unknown>) => (await axios.post(`${API_BASE_URL}/activity-categories`, data)).data;
+export const updateActivityCategory = async (id: number, data: Record<string, unknown>) => (await axios.put(`${API_BASE_URL}/activity-categories/${id}`, data)).data;
+export const deleteActivityCategory = async (id: number) => (await axios.delete(`${API_BASE_URL}/activity-categories/${id}`)).data;
+
+export const getActivities = async (params?: Record<string, unknown>) => (await axios.get(`${API_BASE_URL}/activities`, { params })).data;
+export const getActivity = async (id: number) => (await axios.get(`${API_BASE_URL}/activities/${id}`)).data;
+export const addActivity = async (data: Record<string, unknown>) => (await axios.post(`${API_BASE_URL}/activities`, data)).data;
+export const updateActivity = async (id: number, data: Record<string, unknown>) => (await axios.put(`${API_BASE_URL}/activities/${id}`, data)).data;
+export const deleteActivity = async (id: number) => (await axios.delete(`${API_BASE_URL}/activities/${id}`)).data;
+
+export const addActivitySession = async (activityId: number, data: Record<string, unknown>) =>
+  (await axios.post(`${API_BASE_URL}/activities/${activityId}/sessions`, data)).data;
+export const updateActivitySession = async (id: number, data: Record<string, unknown>) =>
+  (await axios.put(`${API_BASE_URL}/activity-sessions/${id}`, data)).data;
+export const deleteActivitySession = async (id: number) =>
+  (await axios.delete(`${API_BASE_URL}/activity-sessions/${id}`)).data;
+
+export const getSessionRegistrations = async (sessionId: number, params?: Record<string, unknown>) =>
+  (await axios.get(`${API_BASE_URL}/activity-sessions/${sessionId}/registrations`, { params })).data;
+export const addSessionRegistrations = async (sessionId: number, data: { student_ids?: string[]; class_codes?: string[] }) =>
+  (await axios.post(`${API_BASE_URL}/activity-sessions/${sessionId}/registrations`, data)).data;
+export const updateActivityRegistration = async (id: number, data: Record<string, unknown>) =>
+  (await axios.patch(`${API_BASE_URL}/activity-registrations/${id}`, data)).data;
+export const deleteActivityRegistration = async (id: number) =>
+  (await axios.delete(`${API_BASE_URL}/activity-registrations/${id}`)).data;
+
+export const getRegistrationEvidence = async (registrationId: number) =>
+  (await axios.get(`${API_BASE_URL}/activity-registrations/${registrationId}/evidence`)).data;
+export const uploadRegistrationEvidence = async (registrationId: number, formData: FormData) =>
+  (await axios.post(`${API_BASE_URL}/activity-registrations/${registrationId}/evidence/file`, formData, { headers: { 'Content-Type': 'multipart/form-data' } })).data;
+export const addRegistrationEvidenceLink = async (registrationId: number, data: { file_url: string; file_name?: string; note?: string }) =>
+  (await axios.post(`${API_BASE_URL}/activity-registrations/${registrationId}/evidence/link`, data)).data;
+export const deleteActivityEvidence = async (id: number) =>
+  (await axios.delete(`${API_BASE_URL}/activity-evidence/${id}`)).data;
+
+export const getActivityReport = async (params?: Record<string, unknown>) =>
+  (await axios.get(`${API_BASE_URL}/reports/activities`, { params })).data;
+export const getActivityParticipationByClass = async (params?: Record<string, unknown>) =>
+  (await axios.get(`${API_BASE_URL}/reports/activity-participation-by-class`, { params })).data;
+export const getDashboardOverview = async () =>
+  (await axios.get(`${API_BASE_URL}/dashboard/overview`)).data;
+
 

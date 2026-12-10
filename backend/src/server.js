@@ -1545,6 +1545,9 @@ app.get('/api/reports/performance', async (req, res) => {
 
 
 
+// Module Hoạt động (Khoa, Danh mục, Hoạt động, Đợt, Đăng ký, Minh chứng, Báo cáo, Tổng quan)
+app.use('/api', require('./routes/activities'));
+
 // Lỗi upload (sai loại/quá 20MB) trả JSON thay vì HTML mặc định của Express
 app.use((err, req, res, next) => {
   if (!err) return next();

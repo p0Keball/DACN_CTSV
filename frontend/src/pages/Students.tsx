@@ -19,6 +19,7 @@ import { exportToExcel } from '../utils/exportExcel';
 import { useNavigate } from 'react-router-dom';
 
 const { Option } = Select;
+const { Text } = Typography;
 
 //#region --- CÁC INTERFACE ---
 interface Student {

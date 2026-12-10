@@ -8,6 +8,7 @@ import TasksWorkspace from './pages/TasksWorkspace';
 import ReportsPage from './pages/ReportsPage';
 import RecordsPage from './pages/RecordsPage';
 import EOfficePage from './pages/EOfficePage';
+import Activities from './pages/Activities';
 import LoginPage from './pages/LoginPage';
 
 const { Content } = Layout;
@@ -20,6 +21,7 @@ const isWidePath = (pathname: string) =>
   pathname === '/bao-cao' ||
   pathname === '/ho-so' ||
   pathname === '/eoffice' ||
+  pathname === '/hoat-dong' ||
   /\/cong-viec\/\d+\/sua$/.test(pathname);
 
 // Deep-link soạn/sửa cũ → dồn về tab workspace (giữ nháp khi chuyển mục).
@@ -76,6 +78,7 @@ const PageContent: React.FC = () => {
           <Route path="/bao-cao" element={<ReportsPage />} />
           <Route path="/ho-so" element={<RecordsPage />} />
           <Route path="/eoffice" element={<EOfficePage />} />
+          <Route path="/hoat-dong" element={<Activities />} />
           <Route path="/dang-nhap" element={<LoginPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
