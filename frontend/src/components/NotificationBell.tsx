@@ -21,6 +21,7 @@ interface Notif {
   kind: NotifKind;
   title: string;
   deadline?: string;
+  createdAt?: string;
   priority?: string;
   status?: string;
 }
@@ -76,6 +77,7 @@ const NotificationBell: React.FC = () => {
     for (const t of tasks) {
       const dl = t.deadline ? dayjs(t.deadline) : null;
       if (!dl || !dl.isValid()) continue;
+      const created = (t as Task & { created_at?: string }).created_at;
 
       if (t.status === 'Đã gửi' && !dl.isBefore(now) && !dl.isAfter(now.add(3, 'day'))) {
         list.push({
@@ -84,6 +86,7 @@ const NotificationBell: React.FC = () => {
           kind: 'upcoming',
           title: t.title,
           deadline: t.deadline,
+          createdAt: created,
           priority: t.priority,
           status: t.status,
         });
@@ -94,6 +97,7 @@ const NotificationBell: React.FC = () => {
           kind: 'finished',
           title: t.title,
           deadline: t.deadline,
+          createdAt: created,
           priority: t.priority,
           status: t.status,
         });
@@ -169,6 +173,7 @@ const NotificationBell: React.FC = () => {
                 </div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   {unread ? 'Chưa đọc' : 'Đã đọc'}{n.status ? ` • ${n.status}` : ''}
+                  {n.createdAt ? ` • Tạo ${dayjs(n.createdAt).format('DD/MM/YYYY')}` : ''}
                 </Text>
               </div>
               {unread && <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#1677ff', marginTop: 6, flexShrink: 0 }} />}
