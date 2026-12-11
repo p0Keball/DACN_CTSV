@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   Table, Input, Select, Button, Tag, Space, Card, message, Modal,
   Descriptions, Badge, Tabs, Form, Popconfirm, Divider, List,
-  Spin, Empty, Typography
+  Spin, Empty, Typography, DatePicker
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined,
@@ -136,24 +136,18 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
     [assignments.items]
   );
 
-  // Tổng số công việc theo từng tháng (dựa vào deadline) — nuôi menu chọn tháng/năm
-  const assignmentMonths = useMemo(() => {
+  // Số công việc theo từng tháng (dựa vào deadline) — nuôi lịch chọn tháng
+  const assignmentMonthCounts = useMemo(() => {
     const counters = new Map<string, number>();
     for (const it of finishedAssignments) {
       const d = it.deadline ? dayjs(it.deadline) : null;
       const key = d && d.isValid() ? d.format('YYYY-MM') : 'none';
       counters.set(key, (counters.get(key) || 0) + 1);
     }
-    return Array.from(counters.entries())
-      .sort((a, b) => (a[0] === 'none' ? 1 : b[0] === 'none' ? -1 : b[0].localeCompare(a[0])))
-      .map(([key, count]) => ({
-        value: key,
-        count,
-        label: key === 'none'
-          ? `Chưa có hạn (${count})`
-          : `Tháng ${key.slice(5, 7)}/${key.slice(0, 4)} (${count})`,
-      }));
+    return counters;
   }, [finishedAssignments]);
+
+  const undatedAssignmentCount = assignmentMonthCounts.get('none') || 0;
 
   const visibleAssignments = useMemo(() => {
     if (assignMonth === 'all') return finishedAssignments;
@@ -512,26 +506,33 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
               <div style={{ fontSize: 13, color: '#237804', fontWeight: 600, marginBottom: 8 }}>
                 Công việc đã kết thúc ({visibleAssignments.length}/{finishedAssignments.length})
               </div>
-              {/* Menu chọn tháng/năm (dạng nút, không dùng dropdown) */}
-              <Space size={[6, 6]} wrap>
-                {[
-                  { value: 'all', label: `Tất cả (${finishedAssignments.length})` },
-                  ...assignmentMonths,
-                ].map((opt) => {
-                  const active = assignMonth === opt.value;
-                  return (
-                    <Button
-                      key={opt.value}
-                      size="small"
-                      type={active ? 'primary' : 'default'}
-                      disabled={finishedAssignments.length === 0}
-                      onClick={() => setAssignMonth(opt.value)}
-                      style={active ? { borderRadius: 14 } : { borderRadius: 14, color: '#237804', borderColor: '#b7eb8f' }}
-                    >
-                      {opt.label}
-                    </Button>
-                  );
-                })}
+              {/* Chọn tháng bằng lịch (calendar) — tháng nào có việc mới chọn được */}
+              <Space size={[8, 8]} wrap>
+                <DatePicker
+                  picker="month"
+                  format="MM/YYYY"
+                  placeholder="Chọn tháng"
+                  style={{ width: 150 }}
+                  value={assignMonth !== 'all' && assignMonth !== 'none' ? dayjs(`${assignMonth}-01`) : null}
+                  onChange={(v) => setAssignMonth(v ? v.format('YYYY-MM') : 'all')}
+                  allowClear
+                  disabled={finishedAssignments.length === 0}
+                  disabledDate={(d) => !assignmentMonthCounts.has(d.format('YYYY-MM'))}
+                />
+                {assignMonth !== 'all' && assignMonth !== 'none' && (
+                  <Button size="small" onClick={() => setAssignMonth('all')}>
+                    Tất cả ({finishedAssignments.length})
+                  </Button>
+                )}
+                {undatedAssignmentCount > 0 && (
+                  <Button
+                    size="small"
+                    type={assignMonth === 'none' ? 'primary' : 'default'}
+                    onClick={() => setAssignMonth(assignMonth === 'none' ? 'all' : 'none')}
+                  >
+                    Chưa có hạn ({undatedAssignmentCount})
+                  </Button>
+                )}
               </Space>
             </div>
             {assignLoading ? (

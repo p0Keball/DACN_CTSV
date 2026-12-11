@@ -1,6 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Input, Table, Button, Tag, Drawer, Descriptions, message, Space, Tooltip } from 'antd';
-import { FileTextOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Card, Input, Table, Button, Tag, Drawer, Descriptions, message, Space, Tooltip,
+  Select, Segmented, Collapse, Empty, Alert, Spin, DatePicker,
+} from 'antd';
+import {
+  FileTextOutlined, PlusOutlined, RightOutlined, FolderOutlined,
+  UnorderedListOutlined, ReloadOutlined,
+} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
 import { getEofficeDocs, getEofficeDoc, createTaskFromEoffice } from '../services/api';
@@ -40,38 +46,147 @@ interface EofficeDetail extends EofficeDoc {
   related_tasks?: RelatedTask[];
 }
 
+type FileFilter = 'all' | 'has' | 'none';
+type TaskFilter = 'all' | 'created' | 'none';
+type ViewMode = 'folders' | 'list';
+
+const PAGE_SIZE = 100; // API clone chặn pageSize > 100 (trả 422)
+
 const trunc120 = (s: string) => (s && s.length > 120 ? `${s.slice(0, 120)}…` : s || '—');
 
+// Tìm không dấu: "ke hoach" vẫn khớp "Kế hoạch"
+const noAccent = (s: string) =>
+  String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+
+const monthKeyOf = (d: EofficeDoc) => (d.createdAt ? dayjs(d.createdAt).format('YYYY-MM') : 'unknown');
+
+const monthLabel = (key: string) =>
+  key === 'unknown' ? 'Chưa rõ ngày ban hành' : `Tháng ${key.slice(5, 7)}/${key.slice(0, 4)}`;
+
+interface MonthFolder {
+  key: string;
+  label: string;
+  docs: EofficeDoc[];
+  fileCount: number;
+  taskCount: number;
+}
+
+// Gom văn bản thành "thư mục" theo tháng/năm ban hành, mới nhất lên đầu
+const groupByMonth = (list: EofficeDoc[]): MonthFolder[] => {
+  const map = new Map<string, EofficeDoc[]>();
+  for (const d of list) {
+    const key = monthKeyOf(d);
+    const bucket = map.get(key);
+    if (bucket) bucket.push(d);
+    else map.set(key, [d]);
+  }
+  return [...map.entries()]
+    .sort((a, b) => (a[0] === 'unknown' ? 1 : b[0] === 'unknown' ? -1 : b[0].localeCompare(a[0])))
+    .map(([key, docs]) => {
+      const sorted = [...docs].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      return {
+        key,
+        label: monthLabel(key),
+        docs: sorted,
+        fileCount: sorted.reduce((n, d) => n + (d.attachmentCount || 0), 0),
+        taskCount: sorted.filter(d => (d.related_task_count || 0) > 0).length,
+      };
+    });
+};
+
 // Trang eOffice (/eoffice, menu riêng): duyệt văn bản + 1 click tạo công việc.
-// Tạo xong sang tab Sửa để soạn email + chọn người nhận như luồng thường.
+// Văn bản được xếp vào "thư mục" theo tháng/năm ban hành, kèm tìm kiếm & lọc.
 const EOfficePage: React.FC = () => {
   const navigate = useNavigate();
   const [docs, setDocs] = useState<EofficeDoc[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [keyword, setKeyword] = useState('');
+  const [month, setMonth] = useState<string>('all');
+  const [fileFilter, setFileFilter] = useState<FileFilter>('all');
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+  const [view, setView] = useState<ViewMode>('folders');
 
   const [detail, setDetail] = useState<EofficeDetail | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  // Đổi trang/từ khóa → tự tải lại
-  useEffect(() => {
-    getEofficeDocs({ page, pageSize: 15, q: keyword || undefined })
-      .then(res => {
-        if (res.success) {
-          setDocs(res.data);
-          setTotal(res.pageInfo?.totalRecordCount || 0);
-        }
-      })
-      .catch(() => { message.error('Không kết nối được service eOffice'); })
-      .finally(() => { setLoading(false); });
-  }, [page, keyword]);
+  // Tải toàn bộ văn bản (97 bản ~ 1 trang) rồi gom thư mục ở client.
+  // Nhờ vậy đếm đúng số văn bản/tháng và lọc không bị lệch giữa các trang.
+  const loadDocs = useCallback(async () => {
+    try {
+      let page = 1;
+      let pageCount = 1;
+      let acc: EofficeDoc[] = [];
+      do {
+        const res = await getEofficeDocs({ page, pageSize: PAGE_SIZE });
+        if (!res.success) throw new Error(res.message || 'eOffice trả về lỗi');
+        acc = acc.concat(Array.isArray(res.data) ? res.data : []);
+        pageCount = Number(res.pageInfo?.pageCount) || 1;
+        page += 1;
+      } while (page <= pageCount && page <= 20);
+      setDocs(acc);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError((e as Error).message || 'Không kết nối được service eOffice');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const submitSearch = (q: string) => {
-    setKeyword(q);
-    setPage(1);
+  useEffect(() => {
+    let isMounted = true;
+    const fetchDocs = async () => { if (isMounted) await loadDocs(); };
+    fetchDocs();
+    return () => { isMounted = false; };
+  }, [loadDocs]);
+
+  // Nút Tải lại / Thử lại: bật loading rồi gọi lại (setState trong handler, không trong effect)
+  const reload = () => { setLoading(true); loadDocs(); };
+
+  const months = useMemo(() => groupByMonth(docs), [docs]);
+  const monthKeys = useMemo(() => new Set(months.map(m => m.key)), [months]);
+  const unknownMonthCount = useMemo(
+    () => docs.filter(d => monthKeyOf(d) === 'unknown').length,
+    [docs]
+  );
+
+  const filtered = useMemo(() => {
+    const kw = noAccent(keyword.trim());
+    return docs.filter(d => {
+      if (month !== 'all' && monthKeyOf(d) !== month) return false;
+      if (fileFilter === 'has' && !(d.attachmentCount > 0)) return false;
+      if (fileFilter === 'none' && (d.attachmentCount || 0) > 0) return false;
+      if (taskFilter === 'created' && !((d.related_task_count || 0) > 0)) return false;
+      if (taskFilter === 'none' && (d.related_task_count || 0) > 0) return false;
+      if (kw) {
+        const hay = noAccent(`${d.summaryText || ''} ${d.senderName || ''} ${d.senderUnit || ''}`);
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [docs, keyword, month, fileFilter, taskFilter]);
+
+  const filteredMonths = useMemo(() => groupByMonth(filtered), [filtered]);
+
+  const hasFilter = keyword.trim() !== '' || month !== 'all' || fileFilter !== 'all' || taskFilter !== 'all';
+
+  // Thư mục mở sẵn: thư mục mới nhất, hoặc mở hết thư mục khớp khi đang lọc.
+  // Dùng defaultActiveKey + key theo bộ lọc để Collapse tự reset, không cần effect setState.
+  const folderOpenKeys = (hasFilter ? filteredMonths : months.slice(0, 1)).map(m => m.key);
+  const collapseKey = `${loading ? 'loading' : 'ready'}|${month}|${keyword}|${fileFilter}|${taskFilter}`;
+
+  const resetFilters = () => {
+    setKeyword('');
+    setMonth('all');
+    setFileFilter('all');
+    setTaskFilter('all');
   };
 
   const openDetail = async (id: string) => {
@@ -111,50 +226,179 @@ const EOfficePage: React.FC = () => {
     } finally { setCreating(false); }
   };
 
+  const baseColumns = [
+    {
+      title: 'Trích yếu',
+      dataIndex: 'summaryText',
+      render: (v: string) => <Tooltip title={v}><span>{trunc120(v)}</span></Tooltip>,
+    },
+    { title: 'Nơi gửi', dataIndex: 'senderName', width: 180 },
+    {
+      title: 'Ngày BH', dataIndex: 'createdAt', width: 120,
+      render: (v: string) => (v ? dayjs(v).format('DD/MM/YYYY') : '—'),
+    },
+    {
+      title: 'File', dataIndex: 'attachmentCount', width: 80,
+      render: (v: number) => (v > 0 ? <Tag icon={<FileTextOutlined />}>{v}</Tag> : <span style={{ color: '#bbb' }}>0</span>),
+    },
+    {
+      title: 'Công việc liên quan',
+      dataIndex: 'related_task_count',
+      width: 175,
+      render: (v?: number) => (
+        v && v > 0
+          ? <Tag color="green">{v} công việc liên quan</Tag>
+          : <Tag color="default">Chưa tạo</Tag>
+      ),
+    },
+  ];
+
+  const folderColumns = baseColumns;
+  const listColumns = [
+    {
+      title: 'Tháng', dataIndex: 'createdAt', width: 95,
+      render: (v: string) => <Tag>{v ? dayjs(v).format('MM/YYYY') : '—'}</Tag>,
+    },
+    ...baseColumns,
+  ];
+
+  const rowProps = (r: EofficeDoc) => ({ onClick: () => openDetail(r.id), style: { cursor: 'pointer' } });
+
   return (
     <div>
-      <h2 style={{ marginBottom: '20px' }}>eOffice — Văn bản đến</h2>
+      <div style={{ marginBottom: 20 }}>
+        <h2 style={{ margin: 0 }}>eOffice — Văn bản đến</h2>
+        <div style={{ color: '#8c8c8c', fontSize: 13, marginTop: 4 }}>
+          {loading
+            ? 'Đang tải văn bản…'
+            : `${docs.length} văn bản trong ${months.length} tháng • đang hiển thị ${filtered.length}`}
+        </div>
+      </div>
+
       <Card style={{ borderRadius: '8px', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-        <Input.Search
-          style={{ width: 360, marginBottom: 16 }}
-          placeholder="Tìm theo trích yếu (không dấu cũng được)..."
-          onSearch={submitSearch}
-          allowClear
-        />
-        <Table
-          rowKey="id"
-          loading={loading}
-          pagination={{ current: page, pageSize: 15, total, onChange: setPage }}
-          onRow={(r) => ({ onClick: () => openDetail(r.id), style: { cursor: 'pointer' } })}
-          columns={[
-            {
-              title: 'Trích yếu',
-              dataIndex: 'summaryText',
-              render: (v: string) => <Tooltip title={v}><span>{trunc120(v)}</span></Tooltip>,
-            },
-            { title: 'Nơi gửi', dataIndex: 'senderName', width: 180 },
-            {
-              title: 'Ngày BH', dataIndex: 'createdAt', width: 120,
-              render: (v: string) => (v ? dayjs(v).format('DD/MM/YYYY') : '—'),
-            },
-            {
-              title: 'File', dataIndex: 'attachmentCount', width: 80,
-              render: (v: number) => (v > 0 ? <Tag icon={<FileTextOutlined />}>{v}</Tag> : <span style={{ color: '#bbb' }}>0</span>),
-            },
-            {
-              title: 'Công việc liên quan',
-              dataIndex: 'related_task_count',
-              width: 175,
-              render: (v?: number) => (
-                v && v > 0
-                  ? <Tag color="green">{v} công việc liên quan</Tag>
-                  : <Tag color="default">Chưa tạo</Tag>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 16, alignItems: 'center' }}>
+          <Input.Search
+            style={{ width: 340 }}
+            placeholder="Tìm trích yếu / nơi gửi (không dấu cũng được)..."
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            allowClear
+          />
+          {/* Lọc tháng bằng lịch (tháng nào có văn bản mới chọn được), không dùng dropdown */}
+          <DatePicker
+            picker="month"
+            format="MM/YYYY"
+            placeholder="Chọn tháng"
+            style={{ width: 150 }}
+            value={month !== 'all' && month !== 'unknown' ? dayjs(`${month}-01`) : null}
+            onChange={(v) => setMonth(v ? v.format('YYYY-MM') : 'all')}
+            allowClear
+            disabledDate={(d) => !monthKeys.has(d.format('YYYY-MM'))}
+          />
+          {unknownMonthCount > 0 && (
+            <Button
+              size="small"
+              type={month === 'unknown' ? 'primary' : 'default'}
+              onClick={() => setMonth(month === 'unknown' ? 'all' : 'unknown')}
+            >
+              Chưa rõ ngày ({unknownMonthCount})
+            </Button>
+          )}
+          <Select
+            style={{ width: 190 }}
+            value={fileFilter}
+            onChange={setFileFilter}
+            options={[
+              { value: 'all', label: 'File: tất cả' },
+              { value: 'has', label: 'Có file đính kèm' },
+              { value: 'none', label: 'Không có file' },
+            ]}
+          />
+          <Select
+            style={{ width: 205 }}
+            value={taskFilter}
+            onChange={setTaskFilter}
+            options={[
+              { value: 'all', label: 'Công việc: tất cả' },
+              { value: 'created', label: 'Đã tạo công việc' },
+              { value: 'none', label: 'Chưa tạo công việc' },
+            ]}
+          />
+          <Button onClick={resetFilters} disabled={!hasFilter}>Xóa lọc</Button>
+          <Segmented
+            value={view}
+            onChange={(v) => setView(v as ViewMode)}
+            options={[
+              { value: 'folders', icon: <FolderOutlined />, label: 'Theo tháng' },
+              { value: 'list', icon: <UnorderedListOutlined />, label: 'Danh sách' },
+            ]}
+          />
+          <Button icon={<ReloadOutlined />} onClick={reload} loading={loading} style={{ marginLeft: 'auto' }}>
+            Tải lại
+          </Button>
+        </div>
+
+        {loadError && (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="Không tải được văn bản eOffice"
+            description={loadError}
+            action={<Button size="small" onClick={reload}>Thử lại</Button>}
+          />
+        )}
+
+        {loading && docs.length === 0 ? (
+          <div style={{ padding: '48px 0', textAlign: 'center' }}><Spin /></div>
+        ) : filtered.length === 0 ? (
+          <Empty
+            description={loadError ? 'Chưa có dữ liệu' : hasFilter ? 'Không có văn bản nào khớp bộ lọc' : 'Chưa có văn bản nào'}
+            style={{ padding: '32px 0' }}
+          >
+            {hasFilter && <Button onClick={resetFilters}>Xóa bộ lọc</Button>}
+          </Empty>
+        ) : view === 'folders' ? (
+          // Dạng thư mục: mỗi tháng 1 khung, bấm tiêu đề để thu gọn/mở
+          <Collapse
+            key={collapseKey}
+            defaultActiveKey={folderOpenKeys}
+            items={filteredMonths.map(m => ({
+              key: m.key,
+              label: (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <FolderOutlined style={{ color: '#237804' }} />
+                  <strong style={{ fontSize: 15 }}>{m.label}</strong>
+                  <Tag>{m.docs.length} văn bản</Tag>
+                  {m.fileCount > 0 && <Tag icon={<FileTextOutlined />}>{m.fileCount} file</Tag>}
+                  {m.taskCount > 0 && <Tag color="green">{m.taskCount} đã tạo việc</Tag>}
+                </div>
               ),
-            },
-          ]}
-          dataSource={docs}
-          locale={{ emptyText: 'Không có văn bản nào' }}
-        />
+              children: (
+                <Table
+                  rowKey="id"
+                  size="small"
+                  columns={folderColumns}
+                  dataSource={m.docs}
+                  pagination={false}
+                  onRow={rowProps}
+                  locale={{ emptyText: 'Không có văn bản' }}
+                />
+              ),
+            }))}
+            style={{ background: 'transparent' }}
+          />
+        ) : (
+          <Table
+            rowKey="id"
+            loading={loading}
+            pagination={{ defaultPageSize: 15, showSizeChanger: true, showTotal: (t) => `${t} văn bản` }}
+            onRow={rowProps}
+            columns={listColumns}
+            dataSource={filtered}
+            locale={{ emptyText: 'Không có văn bản nào' }}
+          />
+        )}
       </Card>
 
       <Drawer

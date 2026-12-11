@@ -63,8 +63,7 @@ function createCustomTransporter(cfg) {
   });
 }
 
-async function sendMail({ to, cc, subject, html, attachments, smtpConfig }) {
-  const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
+async function sendMail({ to, cc, subject, html, attachments, smtpConfig }) {  const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
   const from = hasCustom
     ? (smtpConfig.from ? `${smtpConfig.from} <${smtpConfig.user}>` : smtpConfig.user)
     : (process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@localhost');
@@ -90,6 +89,19 @@ async function sendMail({ to, cc, subject, html, attachments, smtpConfig }) {
   return { messageId: info.messageId, from };
 }
 
+// Kiểm tra đăng nhập SMTP (không gửi mail) — dùng cho nút "Gửi thử" ở trang Cài đặt.
+async function verifySmtp(smtpConfig) {
+  const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
+  if (!hasCustom && (!process.env.SMTP_USER || !process.env.SMTP_PASS)) {
+    const e = new Error('Chưa cấu hình Gmail cá nhân (Cài đặt) và backend cũng chưa có SMTP mặc định (.env)');
+    e.status = 400;
+    throw e;
+  }
+  const transporter = hasCustom ? createCustomTransporter(smtpConfig) : getDefaultTransporter();
+  await transporter.verify();
+  return { user: hasCustom ? smtpConfig.user : process.env.SMTP_USER };
+}
+
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const reminderHtml = (task) => `
@@ -106,6 +118,7 @@ const overdueHtml = (task) => `
 
 module.exports = {
   sendMail,
+  verifySmtp,
   reminderHtml,
   overdueHtml,
   DRY_RUN,

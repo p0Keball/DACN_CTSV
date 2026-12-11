@@ -183,6 +183,40 @@ app.put('/api/auth/smtp', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+// Kiểm tra nhanh cấu hình SMTP đang lưu: verify đăng nhập + (nếu không DRY_RUN) gửi 1 mail thử cho chính mình
+app.post('/api/auth/smtp/test', async (req, res) => {
+  try {
+    const { verifySmtp, sendMail, DRY_RUN } = require('./services/mail.service');
+    const cfg = await getUserSmtpConfig(req.user.id);
+    const hasDefault = !!(process.env.SMTP_USER && process.env.SMTP_PASS);
+    if (!cfg && !hasDefault) {
+      return res.status(400).json({
+        success: false,
+        message: 'Chưa lưu cấu hình Gmail cá nhân và backend cũng chưa có SMTP mặc định. Hãy nhập Gmail + App Password rồi bấm "Lưu cấu hình email" trước.',
+      });
+    }
+    const to = String(req.body?.to ?? '').trim() || cfg?.user || process.env.SMTP_USER;
+    const login = await verifySmtp(cfg);
+    const result = await sendMail({
+      to: [to],
+      subject: '[CTSV] Kiểm tra cấu hình email gửi',
+      html: `<p>Đây là email kiểm tra cấu hình SMTP của hệ thống Trợ lý CTSV.</p>
+             <p>Tài khoản gửi: <strong>${login.user}</strong></p>
+             <p>Thời điểm: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</p>`,
+      smtpConfig: cfg,
+    });
+    res.json({
+      success: true,
+      message: DRY_RUN
+        ? `Đăng nhập SMTP OK (${login.user}). Đang bật MAIL_DRY_RUN nên không gửi mail thật.`
+        : `Đã gửi mail kiểm tra tới ${to}. Mở hộp thư để xác nhận.`,
+      data: { to, from: login.user, dryRun: !!result.dryRun },
+    });
+  } catch (err) {
+    res.status(502).json({ success: false, message: err.message });
+  }
+});
+
 // === QUẢN LÝ TÀI KHOẢN & PHÂN QUYỀN (CHỈ ADMIN) ===
 app.get('/api/users', requireRole('admin'), async (req, res) => {
   try {

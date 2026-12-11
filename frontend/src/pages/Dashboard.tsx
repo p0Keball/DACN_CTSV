@@ -139,82 +139,87 @@ const Dashboard: React.FC = () => {
       {/* 4 thẻ KPI chính */}
       <StatisticCard stats={stats} draftCount={drafts.length} />
 
-      {/* Khu vực hành động nhanh: Sắp đến hạn + Bản nháp */}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card
-            title={<Space><ClockCircleOutlined style={{ color: '#fa8c16' }} /><span>Sắp đến hạn (7 ngày tới)</span></Space>}
-            style={{ borderRadius: 12, height: '100%' }}
-            extra={<Button type="link" size="small" onClick={() => navigate('/cong-viec')}>Xem tất cả <ArrowRightOutlined /></Button>}
-          >
-            {upcoming.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc nào sắp đến hạn trong 7 ngày tới" />
-            ) : (
-              <List
-                size="small"
-                dataSource={upcoming.slice(0, 5)}
-                renderItem={(t) => {
-                  const daysLeft = dayjs(t.deadline).diff(dayjs(), 'day');
-                  return (
-                    <List.Item
-                      style={{ cursor: 'pointer', padding: '8px 4px' }}
-                      onClick={() => navigate(`/cong-viec?taskId=${t.id}`)}
-                      actions={[
-                        <Tag key="due" color={daysLeft <= 1 ? 'red' : 'orange'}>
-                          {daysLeft === 0 ? 'Hôm nay' : `Còn ${daysLeft} ngày`}
-                        </Tag>,
-                      ]}
-                    >
-                      <List.Item.Meta
-                        title={<Text strong style={{ color: '#237804' }}>{t.title}</Text>}
-                        description={<Text type="secondary" style={{ fontSize: 12 }}>Hạn: {dayjs(t.deadline).format('DD/MM/YYYY HH:mm')} • Ưu tiên: {t.priority || 'Bình thường'}</Text>}
-                      />
-                    </List.Item>
-                  );
-                }}
-              />
-            )}
-          </Card>
+      {/* Hàng trên: lịch công việc (2/3 bên trái) + Sắp đến hạn / Bản nháp xếp dọc (1/3 bên phải) */}
+      <Row gutter={[16, 16]} align="stretch">
+        <Col xs={24} lg={16}>
+          <DataSections tasks={tasks} />
         </Col>
 
-        <Col xs={24} lg={12}>
-          <Card
-            title={<Space><FormOutlined style={{ color: '#722ed1' }} /><span>Bản nháp chưa gửi</span></Space>}
-            style={{ borderRadius: 12, height: '100%' }}
-            extra={<Button type="link" size="small" onClick={() => navigate('/cong-viec/moi')}>Tạo mới <ArrowRightOutlined /></Button>}
-          >
-            {drafts.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có bản nháp nào đang chờ gửi" />
-            ) : (
-              <List
-                size="small"
-                dataSource={drafts.slice(0, 5)}
-                renderItem={(t) => (
-                  <List.Item
-                    style={{ cursor: 'pointer', padding: '8px 4px' }}
-                    onClick={() => navigate(`/cong-viec/${t.id}/sua`)}
-                    actions={[
-                      <Button key="edit" type="link" size="small">Soạn tiếp</Button>,
-                    ]}
-                  >
-                    <List.Item.Meta
-                      title={<Text strong>{t.title}</Text>}
-                      description={
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                          {t.deadline ? `Hạn: ${dayjs(t.deadline).format('DD/MM/YYYY HH:mm')}` : 'Chưa đặt hạn'} • Ưu tiên: {t.priority || 'Bình thường'}
-                        </Text>
-                      }
-                    />
-                  </List.Item>
-                )}
-              />
-            )}
-          </Card>
+        <Col xs={24} lg={8}>
+          <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+            <Card
+              title={<Space><ClockCircleOutlined style={{ color: '#fa8c16' }} /><span>Sắp đến hạn (7 ngày tới)</span></Space>}
+              style={{ borderRadius: 12 }}
+              extra={<Button type="link" size="small" onClick={() => navigate('/cong-viec')}>Xem tất cả <ArrowRightOutlined /></Button>}
+            >
+              {upcoming.length === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc nào sắp đến hạn trong 7 ngày tới" />
+              ) : (
+                <div style={{ maxHeight: 280, overflowY: 'auto' }}>
+                  <List
+                    size="small"
+                    dataSource={upcoming.slice(0, 5)}
+                    renderItem={(t) => {
+                      const daysLeft = dayjs(t.deadline).diff(dayjs(), 'day');
+                      return (
+                        <List.Item
+                          style={{ cursor: 'pointer', padding: '8px 4px' }}
+                          onClick={() => navigate(`/cong-viec?taskId=${t.id}`)}
+                          actions={[
+                            <Tag key="due" color={daysLeft <= 1 ? 'red' : 'orange'}>
+                              {daysLeft === 0 ? 'Hôm nay' : `Còn ${daysLeft} ngày`}
+                            </Tag>,
+                          ]}
+                        >
+                          <List.Item.Meta
+                            title={<Text strong style={{ color: '#237804' }}>{t.title}</Text>}
+                            description={<Text type="secondary" style={{ fontSize: 12 }}>Hạn: {dayjs(t.deadline).format('DD/MM/YYYY HH:mm')} • Ưu tiên: {t.priority || 'Bình thường'}</Text>}
+                          />
+                        </List.Item>
+                      );
+                    }}
+                  />
+                </div>
+              )}
+            </Card>
+
+            <Card
+              title={<Space><FormOutlined style={{ color: '#722ed1' }} /><span>Bản nháp chưa gửi</span></Space>}
+              style={{ borderRadius: 12 }}
+              extra={<Button type="link" size="small" onClick={() => navigate('/cong-viec/moi')}>Tạo mới <ArrowRightOutlined /></Button>}
+            >
+              {drafts.length === 0 ? (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có bản nháp nào đang chờ gửi" />
+              ) : (
+                <div style={{ maxHeight: 290, overflowY: 'auto' }}>
+                  <List
+                    size="small"
+                    dataSource={drafts.slice(0, 5)}
+                    renderItem={(t) => (
+                      <List.Item
+                        style={{ cursor: 'pointer', padding: '8px 4px' }}
+                        onClick={() => navigate(`/cong-viec/${t.id}/sua`)}
+                        actions={[
+                          <Button key="edit" type="link" size="small">Soạn tiếp</Button>,
+                        ]}
+                      >
+                        <List.Item.Meta
+                          title={<Text strong>{t.title}</Text>}
+                          description={
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              {t.deadline ? `Hạn: ${dayjs(t.deadline).format('DD/MM/YYYY HH:mm')}` : 'Chưa đặt hạn'} • Ưu tiên: {t.priority || 'Bình thường'}
+                            </Text>
+                          }
+                        />
+                      </List.Item>
+                    )}
+                  />
+                </div>
+              )}
+            </Card>
+          </Space>
         </Col>
       </Row>
-
-      {/* Lịch công việc */}
-      <DataSections tasks={tasks} />
 
       {/* Thống kê nhanh tháng này */}
       <MonthlyReport tasks={tasks} />

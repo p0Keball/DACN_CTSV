@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  changePassword, getMe, getMySmtp, saveMySmtp,
+  changePassword, getMe, getMySmtp, saveMySmtp, testMySmtp,
   getUsers, addUser, updateUser, deleteUser,
 } from '../services/api';
 
@@ -38,6 +38,7 @@ const SettingsPage: React.FC = () => {
   // Tab 1: Email gửi cá nhân (SMTP)
   const [smtpForm] = Form.useForm();
   const [smtpSaving, setSmtpSaving] = useState(false);
+  const [smtpTesting, setSmtpTesting] = useState(false);
   const [smtpInfo, setSmtpInfo] = useState<{ smtp_user: string; smtp_from: string; has_smtp_pass: boolean; fallback_email: string }>({
     smtp_user: '',
     smtp_from: '',
@@ -129,6 +130,20 @@ const SettingsPage: React.FC = () => {
       message.error('Không xóa được cấu hình email');
     } finally {
       setSmtpSaving(false);
+    }
+  };
+
+  // Kiểm tra cấu hình ĐÃ LƯU: verify đăng nhập SMTP + gửi 1 mail thử (bỏ qua nếu MAIL_DRY_RUN)
+  const handleTestSmtp = async () => {
+    setSmtpTesting(true);
+    try {
+      const res = await testMySmtp(smtpInfo.smtp_user || undefined);
+      message.success(res.message || 'Cấu hình SMTP đang hoạt động');
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Gửi thử thất bại — kiểm tra lại Gmail/App Password');
+    } finally {
+      setSmtpTesting(false);
     }
   };
 
@@ -298,9 +313,17 @@ const SettingsPage: React.FC = () => {
             <Form.Item name="smtp_from" label="Tên hiển thị khi gửi (không bắt buộc)">
               <Input placeholder="vd: Trợ lý CTSV - Nguyễn Văn A" />
             </Form.Item>
-            <Space>
+            <Space wrap>
               <Button type="primary" htmlType="submit" loading={smtpSaving}>
                 Lưu cấu hình email
+              </Button>
+              <Button
+                onClick={handleTestSmtp}
+                loading={smtpTesting}
+                disabled={!smtpInfo.smtp_user && !smtpInfo.fallback_email}
+                title="Kiểm tra cấu hình đã lưu (nhớ bấm Lưu trước nếu vừa sửa)"
+              >
+                Gửi thử
               </Button>
               {smtpInfo.smtp_user && (
                 <Popconfirm

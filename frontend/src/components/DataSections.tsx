@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Tag, Popover, Button, List, Empty, Typography } from 'antd';
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { Tag, Popover, Button, List, Typography } from 'antd';
+import { LeftOutlined, RightOutlined, PushpinFilled, PushpinOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 
 interface TaskItem {
@@ -45,6 +45,8 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth());
   const [active, setActive] = useState({ y: today.getFullYear(), m: today.getMonth(), d: today.getDate() });
+  // Ghim ngày: khi đã ghim, di chuột sang ngày khác không làm đổi danh sách bên dưới
+  const [pinned, setPinned] = useState(false);
 
   // Gom công việc theo ngày deadline
   const tasksByDay = useMemo(() => {
@@ -79,12 +81,24 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
     const d = new Date(viewYear, viewMonth + delta, 1);
     setViewYear(d.getFullYear());
     setViewMonth(d.getMonth());
+    setPinned(false); // sang tháng khác thì bỏ ghim để hover xem ngày bình thường
   };
   const goToday = () => {
     const n = new Date();
     setViewYear(n.getFullYear());
     setViewMonth(n.getMonth());
     setActive({ y: n.getFullYear(), m: n.getMonth(), d: n.getDate() });
+    setPinned(false);
+  };
+
+  // Bấm 1 ngày = ghim ngày đó; bấm lại đúng ngày đang ghim = bỏ ghim
+  const togglePin = (y: number, m: number, d: number) => {
+    if (pinned && active.y === y && active.m === m && active.d === d) {
+      setPinned(false);
+      return;
+    }
+    setActive({ y, m, d });
+    setPinned(true);
   };
 
   const activeKey = `${active.y}-${active.m}-${active.d}`;
@@ -117,11 +131,11 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
   };
 
   return (
-    <div style={{ marginTop: '24px', background: 'var(--surface-card)', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
+    <div style={{ background: 'var(--surface-card)', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
       <h3 style={{ marginBottom: '20px' }}>Công việc gần đây</h3>
-      <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
-        {/* BÊN TRÁI: lịch tháng này */}
-        <div style={{ flex: '1 1 480px', minWidth: 320 }}>
+      <div>
+        {/* BÊN TRÊN: lịch tháng này (full width cột trái) */}
+        <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
             <strong>Lịch tháng {viewMonth + 1}/{viewYear}</strong>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
@@ -142,6 +156,7 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
               const isToday =
                 today.getFullYear() === viewYear && today.getMonth() === viewMonth && today.getDate() === day;
               const isActive = active.y === viewYear && active.m === viewMonth && active.d === day;
+              const isPinned = pinned && isActive;
               return (
                 <Popover
                   key={i}
@@ -151,8 +166,9 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
                   mouseEnterDelay={0.3}
                 >
                   <div
-                    onMouseEnter={() => setActive({ y: viewYear, m: viewMonth, d: day })}
-                    onClick={() => setActive({ y: viewYear, m: viewMonth, d: day })}
+                    onMouseEnter={() => { if (!pinned) setActive({ y: viewYear, m: viewMonth, d: day }); }}
+                    onClick={() => togglePin(viewYear, viewMonth, day)}
+                    title={isPinned ? 'Đang ghim — bấm lần nữa để bỏ ghim' : 'Bấm để ghim ngày này'}
                     style={{
                       minHeight: 64,
                       minWidth: 0, // khóa ô không dãn theo chữ dài (lưới 7 cột cố định)
@@ -164,8 +180,9 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
                       background: isToday ? '#f6ffed' : 'var(--surface-card)',
                     }}
                   >
-                    <div style={{ fontSize: 12, fontWeight: isToday || isActive ? 700 : 400, color: isToday ? '#237804' : 'inherit' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: isToday || isActive ? 700 : 400, color: isToday ? '#237804' : 'inherit' }}>
                       {day}
+                      {isPinned && <PushpinFilled style={{ fontSize: 10, color: '#237804' }} />}
                     </div>
                     <div style={{ display: 'flex', gap: 3, marginTop: 2, flexWrap: 'wrap' }}>
                       {list.slice(0, 3).map((t) => (
@@ -199,18 +216,24 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
             })}
           </div>
           <div style={{ color: '#999', fontSize: 12, marginTop: 8 }}>
-            Di chuột qua từng ngày để xem công việc — bấm vào ngày để ghim lại.
+            Di chuột qua ngày để xem nhanh — bấm để <strong>ghim</strong> ngày, bấm lại lần nữa để bỏ ghim.
           </div>
         </div>
 
-        {/* BÊN PHẢI: công việc của ngày đang trỏ tới */}
-        <div style={{ flex: '1 1 320px', minWidth: 280, borderLeft: '1px solid var(--surface-border)', paddingLeft: 24 }}>
-          <h4 style={{ marginBottom: 12 }}>
-            Công việc ngày {fmtDate(active.y, active.m, active.d)}
-            <Tag style={{ marginLeft: 8 }}>{activeTasks.length} việc</Tag>
+        {/* BÊN DƯỚI: công việc của ngày đang trỏ tới (hoặc ngày đã ghim) */}
+        <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--surface-border)' }}>
+          <h4 style={{ marginBottom: 12, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <span>Công việc ngày {fmtDate(active.y, active.m, active.d)}</span>
+            <Tag style={{ margin: 0 }}>{activeTasks.length} việc</Tag>
+            {pinned && <Tag color="green" icon={<PushpinFilled />} style={{ margin: 0 }}>Đã ghim</Tag>}
+            {pinned && (
+              <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setPinned(false)}>
+                <PushpinOutlined /> Bỏ ghim
+              </Button>
+            )}
           </h4>
           {activeTasks.length === 0 ? (
-            <Empty description="Ngày này chưa có công việc nào" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            <div style={{ color: '#999', fontSize: 13, padding: '10px 0' }}>Ngày này chưa có công việc nào</div>
           ) : (
             <List
               dataSource={activeTasks}

@@ -50,6 +50,9 @@ export const changePassword = async (currentPassword: string, newPassword: strin
 export const getMySmtp = async () => (await axios.get(`${API_BASE_URL}/auth/smtp`)).data;
 export const saveMySmtp = async (data: { smtp_user?: string; smtp_pass?: string; smtp_from?: string; clear?: boolean }) =>
   (await axios.put(`${API_BASE_URL}/auth/smtp`, data)).data;
+// Gửi mail kiểm tra cấu hình SMTP đang lưu (verify đăng nhập + gửi thử)
+export const testMySmtp = async (to?: string) =>
+  (await axios.post(`${API_BASE_URL}/auth/smtp/test`, { to })).data;
 export const logout = () => {
   localStorage.removeItem('ctsv_token');
   localStorage.removeItem('ctsv_user');
