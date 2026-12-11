@@ -14,6 +14,11 @@ body {
   --surface-alt: #fafafa;
   --surface-layout: #f4f7fb;
   --surface-border: #f0f0f0;
+  --surface-tint: #f6ffed;
+  --surface-tint-border: #b7eb8f;
+  --notif-unread: #f0f9ec;
+  --notif-unread-hover: #e4f2dc;
+  --notif-hover: #f5f5f5;
   --text-strong: #1f1f1f;
 }
 
@@ -22,6 +27,11 @@ body.dark-mode {
   --surface-alt: #1f1f1f;
   --surface-layout: #0a0a0a;
   --surface-border: #303030;
+  --surface-tint: #162312;
+  --surface-tint-border: #274916;
+  --notif-unread: rgba(56, 158, 13, 0.16);
+  --notif-unread-hover: rgba(56, 158, 13, 0.28);
+  --notif-hover: rgba(255, 255, 255, 0.06);
   --text-strong: #f0f0f0;
   background-color: #0a0a0a;
 }

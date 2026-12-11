@@ -1,8 +1,8 @@
 // Shared types & constants cho module Công việc
 export const STATUS_OPTIONS = ['Nháp', 'Đã gửi', 'Kết thúc'];
 export const TASK_TYPE_OPTIONS = [
-  { value: 'ThongBaoDon', label: 'Thông báo đơn (soạn + gửi là xong)' },
-  { value: 'ChienDichPhanCong', label: 'Chiến dịch phân công (cần chọn lớp / theo dõi SV)' },
+  { value: 'ThongBaoDon', label: 'Thông báo đơn' },
+  { value: 'ChienDichPhanCong', label: 'Chiến dịch phân công (cần chọn SV / lớp)' },
 ];
 
 export interface Task {
@@ -93,6 +93,14 @@ export const sessionStatusColor = (status: string) => {
   if (status === 'Nháp') return 'gold';
   return 'default';
 };
+
+export interface SemesterItem {
+  id: number;
+  term: string;
+  academic_year: string;
+  name: string;
+  created_at?: string;
+}
 
 export interface Faculty {
   id: number;

@@ -20,11 +20,15 @@ interface TaskRow {
 }
 
 const GROUP_OPTIONS = [
-  { value: 'day', label: 'Theo ngày' },
-  { value: 'week', label: 'Theo tuần' },
   { value: 'month', label: 'Theo tháng' },
   { value: 'quarter', label: 'Theo quý' },
   { value: 'year', label: 'Theo năm' },
+];
+
+const SEMESTER_OPTIONS = [
+  { value: '', label: 'Tất cả học kỳ' },
+  { value: 'HK1', label: 'Học kỳ I' },
+  { value: 'HK2', label: 'Học kỳ II' },
 ];
 
 // period backend trả về dạng YYYY-MM-DD (đầu bucket) → hiển thị gọn theo kỳ
@@ -58,6 +62,7 @@ const summaryCardStyle: React.CSSProperties = {
 
 const Reports: React.FC = () => {
   const [group, setGroup] = useState('month');
+  const [semester, setSemester] = useState<string>('');
   const [range, setRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>([dayjs().subtract(6, 'month'), dayjs()]);
   const [taskRows, setTaskRows] = useState<TaskRow[]>([]);
   const [taskLoading, setTaskLoading] = useState(true);
@@ -67,13 +72,15 @@ const Reports: React.FC = () => {
       group,
       from: range?.[0]?.format('YYYY-MM-DD'),
       to: range?.[1]?.format('YYYY-MM-DD'),
+      ...(semester ? { semester } : {}),
     })
       .then(res => { if (res.success) setTaskRows(res.data); })
       .catch(() => { message.error('Không tải được báo cáo công việc'); })
       .finally(() => { setTaskLoading(false); });
-  }, [group, range]);
+  }, [group, range, semester]);
 
   const handleGroupChange = (v: string) => { setTaskLoading(true); setGroup(v); };
+  const handleSemesterChange = (v: string) => { setTaskLoading(true); setSemester(v); };
   const handleRangeChange = (v: [dayjs.Dayjs, dayjs.Dayjs] | null) => {
     setTaskLoading(true);
     setRange(v);
@@ -99,19 +106,29 @@ const Reports: React.FC = () => {
     [taskRows, group]
   );
 
+  const semesterLabel = semester === 'HK1' ? 'Học kỳ I' : semester === 'HK2' ? 'Học kỳ II' : '';
   const rangeLabel = range
     ? `${range[0].format('DD/MM/YYYY')} – ${range[1].format('DD/MM/YYYY')}`
     : 'toàn bộ thời gian';
+  const reportSubtitle = [semesterLabel, rangeLabel].filter(Boolean).join(' • ');
 
   return (
     <div style={{ marginTop: '24px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       <Card style={{ borderRadius: '12px', background: 'var(--surface-alt)' }} styles={{ body: { padding: '16px' } }}>
-        <Row gutter={12} align="middle">
+        <Row gutter={[12, 12]} align="middle">
           <Col>
             <Select style={{ width: 140 }} value={group} onChange={handleGroupChange} options={GROUP_OPTIONS} />
           </Col>
           <Col>
-            <RangePicker value={range} onChange={(v) => handleRangeChange(v as [dayjs.Dayjs, dayjs.Dayjs] | null)} format="DD/MM/YYYY" allowClear={false} />
+            <Select
+              style={{ width: 155 }}
+              value={semester}
+              onChange={handleSemesterChange}
+              options={SEMESTER_OPTIONS}
+            />
+          </Col>
+          <Col>
+            <RangePicker value={range} onChange={(v) => handleRangeChange(v as [dayjs.Dayjs, dayjs.Dayjs] | null)} format="DD/MM/YYYY" allowClear />
           </Col>
           <Col>
             <span style={{ color: '#8c8c8c', fontSize: 13 }}>Áp dụng cho báo cáo công việc theo kỳ</span>
@@ -120,7 +137,7 @@ const Reports: React.FC = () => {
       </Card>
 
       <Card
-        title={`Báo cáo công việc theo kỳ (${rangeLabel})`}
+        title={`Báo cáo công việc theo kỳ (${reportSubtitle})`}
         style={{ borderRadius: '12px' }}
         extra={
           <Button
@@ -129,6 +146,7 @@ const Reports: React.FC = () => {
             onClick={() => exportToExcel(
               taskRows.map(r => ({
                 period: formatPeriod(r.period, group),
+                semester: semesterLabel || 'Tất cả học kỳ',
                 total: r.total,
                 completed: r.completed,
                 processing: r.processing,
@@ -137,13 +155,14 @@ const Reports: React.FC = () => {
               })),
               {
                 period: 'Kỳ',
+                semester: 'Học kỳ',
                 total: 'Tổng',
                 completed: 'Kết thúc',
                 processing: 'Đã gửi',
                 draft: 'Nháp',
                 high_priority: 'Ưu tiên cao',
               },
-              `bao-cao-cong-viec-${group}`
+              `bao-cao-cong-viec-${group}${semester ? `-${semester.toLowerCase()}` : ''}`
             )}
           >
             Xuất Excel

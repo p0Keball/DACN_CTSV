@@ -52,14 +52,14 @@ const Dashboard: React.FC = () => {
 
   const { drafts, upcoming } = useMemo(() => {
     const now = dayjs();
-    const in7Days = now.add(7, 'day');
+    const in3Days = now.add(3, 'day');
 
     const draftList = tasks.filter(t => t.status === 'Nháp');
     const upcomingList = tasks
       .filter(t => {
         if (t.status !== 'Đã gửi' || !t.deadline) return false;
         const d = dayjs(t.deadline);
-        return d.isValid() && !d.isBefore(now) && !d.isAfter(in7Days);
+        return d.isValid() && !d.isBefore(now) && !d.isAfter(in3Days);
       })
       .sort((a, b) => dayjs(a.deadline).valueOf() - dayjs(b.deadline).valueOf());
 
@@ -93,7 +93,7 @@ const Dashboard: React.FC = () => {
             </Title>
             <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 14, display: 'block', marginTop: 4 }}>
               Hôm nay ({dayjs().format('DD/MM/YYYY')}) — Bạn có{' '}
-              <strong>{upcoming.length}</strong> việc sắp đến hạn trong 7 ngày và{' '}
+              <strong>{upcoming.length}</strong> việc sắp đến hạn trong 3 ngày và{' '}
               <strong>{drafts.length}</strong> bản nháp chưa gửi.
             </Text>
           </Col>
@@ -148,12 +148,12 @@ const Dashboard: React.FC = () => {
         <Col xs={24} lg={8}>
           <Space orientation="vertical" size={16} style={{ width: '100%' }}>
             <Card
-              title={<Space><ClockCircleOutlined style={{ color: '#fa8c16' }} /><span>Sắp đến hạn (7 ngày tới)</span></Space>}
+              title={<Space><ClockCircleOutlined style={{ color: '#fa8c16' }} /><span>Sắp đến hạn (3 ngày tới)</span></Space>}
               style={{ borderRadius: 12 }}
-              extra={<Button type="link" size="small" onClick={() => navigate('/cong-viec')}>Xem tất cả <ArrowRightOutlined /></Button>}
+              extra={<Button type="link" size="small" onClick={() => navigate('/cong-viec?upcoming=1')}>Xem tất cả <ArrowRightOutlined /></Button>}
             >
               {upcoming.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc nào sắp đến hạn trong 7 ngày tới" />
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có công việc nào sắp đến hạn trong 3 ngày tới" />
               ) : (
                 <div style={{ maxHeight: 280, overflowY: 'auto' }}>
                   <List

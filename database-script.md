@@ -159,6 +159,18 @@ CREATE TABLE IF NOT EXISTS cc_contacts (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 ```
+
+## 11. Bảng quản lý Học kỳ (`semesters`)
+
+```sql
+CREATE TABLE IF NOT EXISTS semesters (
+    id SERIAL PRIMARY KEY,
+    term VARCHAR(10) NOT NULL,           -- 'HK1' | 'HK2' | 'HK3'
+    academic_year VARCHAR(20) NOT NULL,  -- Niên khóa liên tiếp (vd: '2026-2027')
+    name VARCHAR(40) UNIQUE NOT NULL,    -- Tên hiển thị (vd: 'HK1 2026-2027')
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+```
 ---
 
 ## Migration (chạy trên Supabase nếu DB đã tạo từ trước)

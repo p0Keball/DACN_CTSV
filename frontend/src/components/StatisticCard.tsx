@@ -30,6 +30,7 @@ const StatisticCard: React.FC<StatisticCardProps> = ({ stats, draftCount = 0 }) 
       bg: '#e6f4ff',
       icon: <SendOutlined style={{ fontSize: 20, color: '#1677ff' }} />,
       hint: 'Đang chờ phản hồi / thực hiện',
+      to: `/cong-viec?status=${encodeURIComponent('Đã gửi')}`,
     },
     {
       title: 'Sắp đến hạn (3 ngày)',
@@ -38,6 +39,7 @@ const StatisticCard: React.FC<StatisticCardProps> = ({ stats, draftCount = 0 }) 
       bg: '#fff7e6',
       icon: <ClockCircleOutlined style={{ fontSize: 20, color: '#fa8c16' }} />,
       hint: 'Cần đôn đốc hoặc nhắc hạn',
+      to: '/cong-viec?upcoming=1',
     },
     {
       title: 'Bản nháp chưa gửi',
@@ -46,6 +48,7 @@ const StatisticCard: React.FC<StatisticCardProps> = ({ stats, draftCount = 0 }) 
       bg: '#f9f0ff',
       icon: <FormOutlined style={{ fontSize: 20, color: '#722ed1' }} />,
       hint: 'Đang soạn, chưa phát hành',
+      to: `/cong-viec?status=${encodeURIComponent('Nháp')}`,
     },
     {
       title: 'Đã kết thúc',
@@ -54,6 +57,7 @@ const StatisticCard: React.FC<StatisticCardProps> = ({ stats, draftCount = 0 }) 
       bg: '#f6ffed',
       icon: <CheckCircleOutlined style={{ fontSize: 20, color: '#237804' }} />,
       hint: 'Hoàn thành / đã đóng',
+      to: `/cong-viec?status=${encodeURIComponent('Kết thúc')}`,
     },
   ];
 
@@ -63,7 +67,7 @@ const StatisticCard: React.FC<StatisticCardProps> = ({ stats, draftCount = 0 }) 
         <Col key={c.title} xs={24} sm={12} lg={6}>
           <Card
             hoverable
-            onClick={() => navigate('/cong-viec')}
+            onClick={() => navigate(c.to)}
             style={{ borderRadius: 12, border: '1px solid var(--surface-border)', height: '100%' }}
             styles={{ body: { padding: '18px 20px' } }}
           >

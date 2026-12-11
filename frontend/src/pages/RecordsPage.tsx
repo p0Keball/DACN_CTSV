@@ -35,20 +35,10 @@ interface FileRow {
   file_exists?: boolean;
 }
 
-const TYPE_OPTIONS = [
-  { value: '', label: 'Mọi loại file' },
-  { value: 'pdf', label: 'PDF' },
-  { value: 'word', label: 'Word' },
-  { value: 'excel', label: 'Excel' },
-  { value: 'image', label: 'Hình ảnh' },
-  { value: 'link', label: 'Link Drive/Docs' },
-];
-
 const SOURCE_OPTIONS = [
   { value: '', label: 'Mọi nguồn' },
   { value: 'Thủ công', label: 'Thủ công' },
   { value: 'E-Office', label: 'E-Office' },
-  { value: 'OCR PDF', label: 'OCR PDF' },
 ];
 
 const trunc50 = (s: string) => (s && s.length > 50 ? `${s.slice(0, 50)}…` : s || '—');
@@ -84,7 +74,6 @@ const RecordsPage: React.FC = () => {
 
   const [keyword, setKeyword] = useState('');
   const [submitted, setSubmitted] = useState('');
-  const [fileType, setFileType] = useState('');
   const [source, setSource] = useState('');
   const [results, setResults] = useState<FileRow[]>([]);
   const [searching, setSearching] = useState(false);
@@ -105,17 +94,34 @@ const RecordsPage: React.FC = () => {
       .catch(() => undefined);
   };
 
-  const runSearch = (kw: string, type: string, src: string) => {
-    setSearching(true);
-    searchFiles({ q: kw || undefined, type: type || undefined, source: src || undefined })
-      .then(res => { if (res.success) setResults(res.data); })
-      .catch(() => { message.error('Không tìm được file'); })
-      .finally(() => { setSearching(false); });
-  };
+  // Debounce từ khóa 300ms: gõ trực tiếp hoặc bấm Enter/Xóa đều tự tìm ngay
+  useEffect(() => {
+    const trimmed = keyword.trim();
+    const timer = window.setTimeout(() => {
+      setSubmitted(trimmed);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
 
-  const submitSearch = () => {
-    setSubmitted(keyword.trim());
-    runSearch(keyword.trim(), fileType, source);
+  const searching_mode = submitted !== '' || source !== '';
+
+  useEffect(() => {
+    if (!searching_mode) return;
+    let alive = true;
+    Promise.resolve().then(() => {
+      if (!alive) return;
+      setSearching(true);
+      searchFiles({ q: submitted || undefined, source: source || undefined })
+        .then(res => { if (alive && res.success) setResults(res.data); })
+        .catch(() => { if (alive) message.error('Không tìm được file'); })
+        .finally(() => { if (alive) setSearching(false); });
+    });
+    return () => { alive = false; };
+  }, [searching_mode, submitted, source]);
+
+  const submitSearch = (val: string) => {
+    setKeyword(val);
+    setSubmitted(val.trim());
   };
 
   const openFiles = async (taskId: number, taskTitle: string) => {
@@ -170,8 +176,6 @@ const RecordsPage: React.FC = () => {
     },
   ];
 
-  const searching_mode = submitted !== '';
-
   return (
     <div>
       <h2 style={{ marginBottom: '20px' }}>Hồ sơ — Tủ file tập trung</h2>
@@ -179,16 +183,19 @@ const RecordsPage: React.FC = () => {
       <Card size="small" style={{ marginBottom: 16, borderRadius: '8px' }}>
         <Space wrap>
           <Input.Search
-            style={{ width: 300 }}
+            style={{ width: 320 }}
             placeholder="Tìm theo tên công việc / tên file..."
             value={keyword}
             onChange={e => setKeyword(e.target.value)}
             onSearch={submitSearch}
             allowClear
           />
-          <Select style={{ width: 150 }} value={fileType} onChange={v => { setFileType(v); if (submitted) runSearch(submitted, v, source); }} options={TYPE_OPTIONS} />
-          <Select style={{ width: 150 }} value={source} onChange={v => { setSource(v); if (submitted) runSearch(submitted, fileType, v); }} options={SOURCE_OPTIONS} />
-          {searching_mode && <Button onClick={() => { setKeyword(''); setSubmitted(''); }}>Về xem theo tháng</Button>}
+          <Select style={{ width: 150 }} value={source} onChange={setSource} options={SOURCE_OPTIONS} />
+          {searching_mode && (
+            <Button onClick={() => { setKeyword(''); setSubmitted(''); setSource(''); }}>
+              Về xem theo tháng
+            </Button>
+          )}
         </Space>
       </Card>
 

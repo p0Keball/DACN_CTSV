@@ -2,9 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Badge, Popover, Button, Tag, Empty, Typography, message } from 'antd';
 import {
   BellOutlined,
-  ExclamationCircleOutlined,
+  CheckCircleOutlined,
   ClockCircleOutlined,
-  FileAddOutlined,
   CheckOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -14,7 +13,7 @@ import type { Task } from '../types';
 
 const { Text } = Typography;
 
-type NotifKind = 'overdue' | 'upcoming' | 'new';
+type NotifKind = 'upcoming' | 'finished';
 
 interface Notif {
   id: string;
@@ -26,7 +25,7 @@ interface Notif {
   status?: string;
 }
 
-// ID đã đọc lưu ở trình duyệt (app 1 admin, thông báo suy ra từ công việc nên không cần bảng DB).
+// ID đã đọc lưu ở trình duyệt (thông báo suy ra từ công việc nên không cần bảng DB).
 const READ_KEY = 'ctsv_read_notifs';
 
 const loadReadIds = (): Set<string> => {
@@ -40,13 +39,12 @@ const loadReadIds = (): Set<string> => {
 };
 
 const KIND_META: Record<NotifKind, { label: string; color: string; icon: React.ReactNode }> = {
-  overdue: { label: 'Quá hạn', color: 'red', icon: <ExclamationCircleOutlined /> },
   upcoming: { label: 'Sắp đến hạn', color: 'orange', icon: <ClockCircleOutlined /> },
-  new: { label: 'Mới', color: 'blue', icon: <FileAddOutlined /> },
+  finished: { label: 'Kết thúc', color: 'green', icon: <CheckCircleOutlined /> },
 };
 
-// Chuông thông báo công việc: quá hạn / sắp đến hạn (≤3 ngày) / mới trong 7 ngày.
-// Bấm chuông mở panel, mỗi thông báo có trạng thái đã đọc / chưa đọc.
+// Chuông thông báo công việc: chỉ báo việc sắp đến hạn (≤3 ngày) và việc đã Kết thúc khi qua deadline.
+// Không báo các việc mới tạo (Nháp / Đã gửi thông thường); việc 'Đã gửi' qua deadline đã được backend tự chuyển 'Kết thúc'.
 const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -76,26 +74,40 @@ const NotificationBell: React.FC = () => {
     const now = dayjs();
     const list: Notif[] = [];
     for (const t of tasks) {
-      const done = t.status === 'Kết thúc';
       const dl = t.deadline ? dayjs(t.deadline) : null;
-      if (!done && dl?.isValid()) {
-        if (dl.isBefore(now)) {
-          list.push({ id: `overdue-${t.id}`, taskId: t.id, kind: 'overdue', title: t.title, deadline: t.deadline, priority: t.priority, status: t.status });
-          continue;
-        }
-        if (dl.diff(now, 'day') <= 3) {
-          list.push({ id: `upcoming-${t.id}`, taskId: t.id, kind: 'upcoming', title: t.title, deadline: t.deadline, priority: t.priority, status: t.status });
-          continue;
-        }
-      }
-      // Công việc mới tạo/gửi trong 7 ngày (có deadline hoặc không)
-      const created = (t as Task & { created_at?: string }).created_at;
-      if (['Nháp', 'Đã gửi'].includes(t.status || '') && (!created || dayjs(created).isAfter(now.subtract(7, 'day')))) {
-        list.push({ id: `new-${t.id}`, taskId: t.id, kind: 'new', title: t.title, deadline: t.deadline, priority: t.priority, status: t.status });
+      if (!dl || !dl.isValid()) continue;
+
+      if (t.status === 'Đã gửi' && !dl.isBefore(now) && !dl.isAfter(now.add(3, 'day'))) {
+        list.push({
+          id: `upcoming-${t.id}`,
+          taskId: t.id,
+          kind: 'upcoming',
+          title: t.title,
+          deadline: t.deadline,
+          priority: t.priority,
+          status: t.status,
+        });
+      } else if (t.status === 'Kết thúc' && dl.isBefore(now)) {
+        list.push({
+          id: `finished-${t.id}`,
+          taskId: t.id,
+          kind: 'finished',
+          title: t.title,
+          deadline: t.deadline,
+          priority: t.priority,
+          status: t.status,
+        });
       }
     }
-    const order: Record<NotifKind, number> = { overdue: 0, upcoming: 1, new: 2 };
-    return list.sort((a, b) => order[a.kind] - order[b.kind]).slice(0, 30);
+    return list
+      .sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'upcoming' ? -1 : 1;
+        const ta = a.deadline ? dayjs(a.deadline).valueOf() : 0;
+        const tb = b.deadline ? dayjs(b.deadline).valueOf() : 0;
+        // Sắp đến hạn: gần nhất lên trước; Kết thúc (qua deadline): mới qua hạn nhất lên trước
+        return a.kind === 'upcoming' ? ta - tb : tb - ta;
+      })
+      .slice(0, 30);
   }, [tasks]);
 
   const unreadCount = notifs.filter(n => !readIds.has(n.id)).length;
@@ -139,12 +151,12 @@ const NotificationBell: React.FC = () => {
               onClick={() => openTask(n)}
               style={{
                 display: 'flex', gap: 10, padding: '10px 12px', borderRadius: 8, cursor: 'pointer',
-                background: unread ? '#f0f9ec' : 'transparent',
+                background: unread ? 'var(--notif-unread)' : 'transparent',
               }}
-              onMouseEnter={e => { e.currentTarget.style.background = unread ? '#e4f2dc' : '#f5f5f5'; }}
-              onMouseLeave={e => { e.currentTarget.style.background = unread ? '#f0f9ec' : 'transparent'; }}
+              onMouseEnter={e => { e.currentTarget.style.background = unread ? 'var(--notif-unread-hover)' : 'var(--notif-hover)'; }}
+              onMouseLeave={e => { e.currentTarget.style.background = unread ? 'var(--notif-unread)' : 'transparent'; }}
             >
-              <span style={{ fontSize: 18, color: meta.color === 'red' ? '#f5222d' : meta.color === 'orange' ? '#fa8c16' : '#1677ff', marginTop: 2 }}>
+              <span style={{ fontSize: 18, color: meta.color === 'green' ? '#52c41a' : '#fa8c16', marginTop: 2 }}>
                 {meta.icon}
               </span>
               <div style={{ flex: 1, minWidth: 0 }}>

@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Table, Button, Space, Card, message, Popconfirm, Tag, Divider, Drawer, Tabs, Descriptions, Select, Input, DatePicker } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, CheckCircleOutlined, RollbackOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, CheckCircleOutlined, RollbackOutlined, SettingOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import DOMPurify from 'dompurify';
 import {
-  getTasks, getTask, deleteTask, setTaskStatus, getSemesters,
+  getTasks, getTask, deleteTask, setTaskStatus, getManagedSemesters,
   getTaskAttachments, getTaskRecipients, getTaskHistory,
   getTaskParticipants, updateParticipant, resolveFileUrl,
 } from '../services/api';
+import SemesterManagerModal from '../components/SemesterManagerModal';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { statusColor, STATUS_OPTIONS, PARTICIPANT_STATUSES } from '../types';
-import type { Task, Recipient, Attachment, HistoryRow, Participant } from '../types';
+import type { Task, Recipient, Attachment, HistoryRow, Participant, SemesterItem } from '../types';
 
 interface TasksListProps {
   onNew: () => void;
@@ -19,6 +20,15 @@ interface TasksListProps {
   /** Tăng số này để bắt danh sách tải lại (vd sau khi tab soạn lưu xong). */
   refreshToken?: number;
 }
+
+const UPCOMING_FILTER = '__upcoming__';
+
+const isUpcomingTask = (task: Task): boolean => {
+  if (task.status !== 'Đã gửi' || !task.deadline) return false;
+  const now = dayjs();
+  const dl = dayjs(task.deadline);
+  return dl.isValid() && !dl.isBefore(now) && !dl.isAfter(now.add(3, 'day'));
+};
 
 // Danh sách công việc (bảng + Drawer chi tiết). Soạn/sửa do tab cha mở.
 const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToken }) => {
@@ -53,12 +63,51 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   const [fPriority, setFPriority] = useState<string | undefined>(undefined);
   const [fSemester, setFSemester] = useState<string | undefined>(undefined);
   const [fSource, setFSource] = useState<string | undefined>(undefined);
-  const [semesters, setSemesters] = useState<string[]>([]);
+  const [fUpcoming, setFUpcoming] = useState(false);
+  const [semesters, setSemesters] = useState<string[]>(['HK1 2026-2027', 'HK2 2026-2027']);
+  const [semModalOpen, setSemModalOpen] = useState(false);
+
+  // Deep-link ?status=... hoặc ?upcoming=1 từ các thẻ KPI Dashboard: bật đúng bộ lọc rồi xóa query
+  const statusParam = searchParams.get('status');
+  const upcomingParam = searchParams.get('upcoming');
+  useEffect(() => {
+    const hasStatus = !!(statusParam && STATUS_OPTIONS.includes(statusParam));
+    const hasUpcoming = upcomingParam === '1';
+    if (!hasStatus && !hasUpcoming) return;
+    let alive = true;
+    Promise.resolve().then(() => {
+      if (!alive) return;
+      if (hasUpcoming) {
+        setFUpcoming(true);
+        setFStatus(undefined);
+      } else if (hasStatus) {
+        setFStatus(statusParam as string);
+        setFUpcoming(false);
+      }
+      const sp = new URLSearchParams(location.search);
+      sp.delete('status');
+      sp.delete('upcoming');
+      const qs = sp.toString();
+      navigate({ pathname: location.pathname, search: qs ? `?${qs}` : '' }, { replace: true });
+    });
+    return () => { alive = false; };
+  }, [statusParam, upcomingParam, location.pathname, location.search, navigate]);
 
   useEffect(() => {
-    getSemesters()
-      .then(res => { if (res.success && Array.isArray(res.data)) setSemesters(res.data); })
-      .catch(() => undefined);
+    const syncSemesters = () => {
+      getManagedSemesters()
+        .then(res => {
+          if (res.success && Array.isArray(res.data)) {
+            const names = (res.data as SemesterItem[]).map(x => x.name);
+            setSemesters(names);
+            setFSemester(cur => (cur && !names.includes(cur) ? undefined : cur));
+          }
+        })
+        .catch(() => undefined);
+    };
+    syncSemesters();
+    window.addEventListener('ctsv-semesters-change', syncSemesters);
+    return () => window.removeEventListener('ctsv-semesters-change', syncSemesters);
   }, []);
 
   useEffect(() => {
@@ -66,7 +115,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
     return () => window.clearTimeout(t);
   }, [fSearch]);
 
-  const hasActiveFilters = !!(fSearch || fMonth || fAssigned !== 'all' || fStatus || fPriority || fSemester || fSource);
+  const hasActiveFilters = !!(fSearch || fMonth || fAssigned !== 'all' || fStatus || fPriority || fSemester || fSource || fUpcoming);
   const resetFilters = () => {
     setFSearch('');
     setFKeyword('');
@@ -77,13 +126,15 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
     setFPriority(undefined);
     setFSemester(undefined);
     setFSource(undefined);
+    setFUpcoming(false);
   };
 
   const filteredTasks = tasks.filter(task => {
     const matchSearch = (task.title || '').toLowerCase().includes(searchKeyword);
     const matchHk = filterHk ? (task.semester || '').includes(filterHk) : true;
     const matchYear = filterYear ? (task.semester || '').includes(filterYear) : true;
-    return matchSearch && matchHk && matchYear;
+    const matchUpcoming = fUpcoming ? isUpcomingTask(task) : true;
+    return matchSearch && matchHk && matchYear && matchUpcoming;
   });
 
   const loadTasks = useCallback(async () => {
@@ -91,13 +142,13 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
       ...(fKeyword ? { search: fKeyword } : {}),
       ...(fMonth ? { month: fMonth } : {}),
       ...(fAssigned !== 'all' ? { assigned: fAssigned } : {}),
-      ...(fStatus ? { status: fStatus } : {}),
+      ...(fUpcoming ? { status: 'Đã gửi' } : fStatus ? { status: fStatus } : {}),
       ...(fPriority ? { priority: fPriority } : {}),
       ...(fSemester ? { semester: fSemester } : {}),
       ...(fSource ? { source: fSource } : {}),
     });
     if (res.success) setTasks(res.data);
-  }, [fKeyword, fMonth, fAssigned, fStatus, fPriority, fSemester, fSource]);
+  }, [fKeyword, fMonth, fAssigned, fStatus, fUpcoming, fPriority, fSemester, fSource]);
 
   useEffect(() => {
     let isMounted = true;
@@ -239,7 +290,17 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
       render: (v: string) => v === 'ChienDichPhanCong' ? <Tag color="purple">Chiến dịch</Tag> : <Tag>Thông báo</Tag>,
     },
     { title: 'Học kỳ', dataIndex: 'semester', key: 'semester', width: '12%' },
-    { title: 'Deadline', dataIndex: 'deadline', key: 'deadline', render: (date: string) => date ? dayjs(date).format('DD/MM/YYYY HH:mm') : 'Không có' },
+    {
+      title: 'Deadline',
+      dataIndex: 'deadline',
+      key: 'deadline',
+      render: (date: string, record: Task) => (
+        <Space size={6} wrap>
+          <span>{date ? dayjs(date).format('DD/MM/YYYY HH:mm') : 'Không có'}</span>
+          {isUpcomingTask(record) && <Tag color="orange" style={{ margin: 0 }}>Sắp đến hạn</Tag>}
+        </Space>
+      ),
+    },
     { title: 'Ưu tiên', dataIndex: 'priority', key: 'priority', render: (priority: string) => {
         const color = priority === 'Cao' ? 'red' : priority === 'Thấp' ? 'green' : 'orange';
         return <Tag color={color}>{priority}</Tag>;
@@ -292,27 +353,48 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   return (
     <div>
       <Card style={{ borderRadius: '8px', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-        <Space wrap style={{ marginBottom: 16 }}>
+        <Space size={[6, 8]} wrap style={{ marginBottom: 16 }}>
           <Button type="primary" icon={<PlusOutlined />} onClick={onNew}>
-            Soạn công việc mới
+            Soạn công việc
           </Button>
           <Input.Search
-            style={{ width: 220 }}
-            placeholder="Tìm theo tên công việc..."
+            style={{ width: 175 }}
+            placeholder="Tìm tên công việc..."
             value={fSearch}
             onChange={e => setFSearch(e.target.value)}
             allowClear
           />
           <Select
-            style={{ width: 130 }}
+            style={{ width: 168 }}
             placeholder="Trạng thái"
-            value={fStatus}
-            onChange={setFStatus}
+            value={fUpcoming ? UPCOMING_FILTER : fStatus}
+            onChange={(v) => {
+              if (v === UPCOMING_FILTER) {
+                setFUpcoming(true);
+                setFStatus(undefined);
+              } else {
+                setFUpcoming(false);
+                setFStatus(v);
+              }
+            }}
             allowClear
-            options={STATUS_OPTIONS.map(s => ({ value: s, label: s }))}
+            options={[
+              { value: 'Nháp', label: 'Nháp' },
+              { value: 'Đã gửi', label: 'Đã gửi' },
+              {
+                value: UPCOMING_FILTER,
+                label: (
+                  <Space size={6}>
+                    <ClockCircleOutlined style={{ color: '#fa8c16' }} />
+                    <span>Sắp đến hạn (3 ngày)</span>
+                  </Space>
+                ),
+              },
+              { value: 'Kết thúc', label: 'Kết thúc' },
+            ]}
           />
           <Select
-            style={{ width: 130 }}
+            style={{ width: 112 }}
             placeholder="Ưu tiên"
             value={fPriority}
             onChange={setFPriority}
@@ -323,16 +405,23 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
               { value: 'Thấp', label: 'Thấp' },
             ]}
           />
+          <Space.Compact>
+            <Select
+              style={{ width: 140 }}
+              placeholder="Học kỳ"
+              value={fSemester}
+              onChange={setFSemester}
+              allowClear
+              options={semesters.map(s => ({ value: s, label: s }))}
+            />
+            <Button
+              icon={<SettingOutlined />}
+              title="Thêm / sửa / xóa học kỳ"
+              onClick={() => setSemModalOpen(true)}
+            />
+          </Space.Compact>
           <Select
-            style={{ width: 145 }}
-            placeholder="Học kỳ"
-            value={fSemester}
-            onChange={setFSemester}
-            allowClear
-            options={semesters.map(s => ({ value: s, label: s }))}
-          />
-          <Select
-            style={{ width: 130 }}
+            style={{ width: 112 }}
             placeholder="Nguồn"
             value={fSource}
             onChange={setFSource}
@@ -340,11 +429,11 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
             options={[
               { value: 'Thủ công', label: 'Thủ công' },
               { value: 'E-Office', label: 'E-Office' },
-              { value: 'OCR PDF', label: 'OCR PDF' },
             ]}
           />
           <DatePicker
             picker="month"
+            style={{ width: 128 }}
             placeholder="Tháng deadline"
             format="MM/YYYY"
             value={fMonthVal}
@@ -352,7 +441,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
             allowClear
           />
           <Select
-            style={{ width: 165 }}
+            style={{ width: 136 }}
             value={fAssigned}
             onChange={setFAssigned}
             options={[
@@ -517,6 +606,11 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
           ]}
         />
       </Drawer>
+      <SemesterManagerModal
+        open={semModalOpen}
+        onClose={() => setSemModalOpen(false)}
+        onChanged={(list) => setSemesters(list.map(x => x.name))}
+      />
     </div>
   );
 };

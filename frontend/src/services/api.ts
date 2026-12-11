@@ -143,8 +143,17 @@ export const getStudentAttendance = async (studentId: string) =>
 export const getStudentAssignments = async (studentId: string) =>
   (await axios.get(`${API_BASE_URL}/students/${encodeURIComponent(studentId)}/assignments`)).data;
 
+// Danh sách học kỳ quản lý (dùng cho bộ lọc Công việc & dropdown trang Soạn)
+export const getManagedSemesters = async () => (await axios.get(`${API_BASE_URL}/semesters`)).data;
+export const addSemester = async (data: { term: string; academic_year: string }) =>
+  (await axios.post(`${API_BASE_URL}/semesters`, data)).data;
+export const updateSemester = async (id: number, data: { term: string; academic_year: string }) =>
+  (await axios.put(`${API_BASE_URL}/semesters/${id}`, data)).data;
+export const deleteSemester = async (id: number) =>
+  (await axios.delete(`${API_BASE_URL}/semesters/${id}`)).data;
+
 // Báo cáo tổng hợp (Gói 6, chỉ đọc)
-export const getTaskReport = async (params: { group?: string; from?: string; to?: string }) =>
+export const getTaskReport = async (params: { group?: string; from?: string; to?: string; semester?: string }) =>
   (await axios.get(`${API_BASE_URL}/reports/tasks`, { params })).data;
 export const getSemesters = async () => (await axios.get(`${API_BASE_URL}/reports/semesters`)).data;
 export const getParticipation = async (semester?: string, classCode?: string, extra?: { from?: string; to?: string }) =>

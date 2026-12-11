@@ -63,7 +63,7 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
     prevActive.current = active;
     if (!wasActive || active) return;
     (async () => {
-      const saved: string[] = [];
+      const saved: Array<{ title: string; isDraft: boolean }> = [];
       const skipped: string[] = [];
       let lastConvertedKey: string | null = null;
       for (const t of tabsRef.current) {
@@ -74,7 +74,7 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
           r = await h.autoSave();
         } catch { continue; }
         if (r.saved && r.taskId) {
-          saved.push(`'${r.title}'`);
+          saved.push({ title: r.title, isDraft: r.isDraft !== false });
           // Tab new lưu xong thành edit (kẻo lần sau đẻ task mới) — mở lại từ DB cho sạch snapshot
           if (t.kind === 'new') {
             const newKey = `edit-${r.taskId}`;
@@ -89,8 +89,15 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
         }
       }
       if (lastConvertedKey) setActiveKey(lastConvertedKey);
-      if (saved.length > 0) message.success(`Đã tự lưu nháp ${saved.length} việc: ${saved.join(', ')}`);
-      if (skipped.length > 0) message.warning(`Chưa lưu được: ${skipped.join('; ')}`);
+      if (saved.length > 0) {
+        setListRefresh(v => v + 1);
+        const allDraft = saved.every(x => x.isDraft);
+        const noneDraft = saved.every(x => !x.isDraft);
+        if (allDraft) message.success(saved.length === 1 ? 'Đã tự lưu nháp' : `Đã tự lưu nháp ${saved.length} việc`);
+        else if (noneDraft) message.success(saved.length === 1 ? 'Đã tự lưu thay đổi' : `Đã tự lưu thay đổi ${saved.length} việc`);
+        else message.success(`Đã tự lưu ${saved.length} công việc`);
+      }
+      if (skipped.length > 0) message.warning(skipped.length === 1 ? 'Chưa tự lưu được công việc' : `Chưa tự lưu được ${skipped.length} việc`);
     })();
   }, [active]);
 
@@ -144,9 +151,9 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
       const tab = tabsRef.current.find(t => t.key === key);
       if (tab) {
         const outcome = await saveTab(tab);
-        if (outcome?.result.saved) message.success(`Đã lưu nháp '${outcome.result.title}'`);
+        if (outcome?.result.saved) message.success(outcome.result.isDraft !== false ? 'Đã lưu nháp' : 'Đã lưu thay đổi');
         else if (outcome?.result.skipped) {
-          const warn = `Chưa lưu được '${outcome.result.title}': ${outcome.result.skipped}`;
+          const warn = `Chưa lưu được: ${outcome.result.skipped}`;
           if (!force) {
             message.warning(`${warn} — giữ lại tab, chưa chuyển danh sách`);
             return;
@@ -174,6 +181,23 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
       .then(() => goToList(true))
       .catch(() => undefined);
     // goToList tái tạo mỗi render — gọi qua Promise để tránh vòng deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, location.search]);
+
+  // Deep-link ?status=... hoặc ?upcoming=1 từ các thẻ KPI Dashboard: chuyển về tab Danh sách để hiển thị bảng đã lọc
+  const statusLinkHandled = useRef('');
+  useEffect(() => {
+    const sp = new URLSearchParams(location.search);
+    const statusParam = sp.get('status');
+    const upcomingParam = sp.get('upcoming');
+    const filterKey = statusParam ? `status:${statusParam}` : upcomingParam === '1' ? 'upcoming:1' : '';
+    if (!filterKey) { if (statusLinkHandled.current) statusLinkHandled.current = ''; return; }
+    if (!active || statusLinkHandled.current === filterKey) return;
+    statusLinkHandled.current = filterKey;
+    if (activeKeyRef.current === 'list') return;
+    Promise.resolve()
+      .then(() => goToList(true))
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, location.search]);
 
@@ -233,14 +257,31 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
     setCloseSaving(false);
     if (!outcome) { message.error('Không lưu được — tab vẫn mở'); return; }
     if (!outcome.result.saved && outcome.result.skipped) {
-      message.warning(`Chưa lưu được '${outcome.result.title}': ${outcome.result.skipped}`);
+      message.warning(`Chưa lưu được: ${outcome.result.skipped}`);
       return;
     }
     removeTab(outcome.finalKey);
     setCloseTab(null);
   };
 
-  // Lưu/Gửi xong: đóng tab, về danh sách, tải lại bảng
+  // Lưu (giữ tab) xong: tải lại bảng danh sách + chuyển tab new-* sang edit-<id> để đồng bộ
+  const handleSaved = (tabKey: string, taskId: number, title: string) => {
+    setListRefresh(v => v + 1);
+    const tab = tabsRef.current.find(t => t.key === tabKey);
+    if (!tab) return;
+    if (tab.kind === 'new') {
+      const newKey = `edit-${taskId}`;
+      setTabs(prev => {
+        const without = prev.filter(x => x.key !== tabKey && x.key !== newKey);
+        return [...without, { key: newKey, kind: 'edit', taskId, title, dirty: false }];
+      });
+      setActiveKey(cur => (cur === tabKey ? newKey : cur));
+      return;
+    }
+    setTabs(prev => prev.map(x => (x.key === tabKey ? { ...x, title, dirty: false } : x)));
+  };
+
+  // Gửi xong: đóng tab, về danh sách, tải lại bảng
   const handleDone = (key: string) => {
     removeTab(key);
     setListRefresh(v => v + 1);
@@ -297,6 +338,7 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
             taskId={t.kind === 'edit' ? t.taskId ?? null : null}
             onTitleChange={(title) => patchTab(t.key, { title })}
             onDirtyChange={(dirty) => patchTab(t.key, { dirty })}
+            onSaved={(taskId, title) => handleSaved(t.key, taskId, title)}
             onDone={() => handleDone(t.key)}
             onBack={goToList}
           />
@@ -314,7 +356,7 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
           <Button key="save" type="primary" loading={closeSaving} onClick={handleSaveAndClose}>Lưu và Đóng</Button>,
         ]}
       >
-        Nội dung đã thay đổi sẽ được lưu nháp trước khi đóng tab.
+        Nội dung đã thay đổi sẽ được lưu trước khi đóng tab.
       </Modal>
     </div>
   );

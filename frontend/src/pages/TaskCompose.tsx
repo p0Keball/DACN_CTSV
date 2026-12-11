@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle, useMemo } from 'react';
 import { Button, Space, Card, Form, Input, InputNumber, Select, DatePicker, message, notification, Tag, Upload, Alert, Spin, Table, Modal, Checkbox } from 'antd';
-import { SendOutlined, SaveOutlined, ArrowLeftOutlined, InboxOutlined, LinkOutlined, FileTextOutlined, DeleteOutlined } from '@ant-design/icons';
+import { SendOutlined, SaveOutlined, ArrowLeftOutlined, InboxOutlined, LinkOutlined, FileTextOutlined, DeleteOutlined, SettingOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
 import dayjs from 'dayjs';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -11,11 +11,13 @@ import {
   getTaskAttachments, deleteAttachment, draftEmailFromFiles,
   addTeacher, updateTeacher, clearTeacherEmail, addClass, updateClass, clearClassEmail,
   getCcContacts, addCcContact, updateCcContact, deleteCcContact, resolveFileUrl,
+  getManagedSemesters,
 } from '../services/api';
 import { TASK_TYPE_OPTIONS } from '../types';
-import type { Recipient, Attachment } from '../types';
+import type { Recipient, Attachment, SemesterItem } from '../types';
 import EmailEditor from '../components/EmailEditor';
 import DirectoryModal, { type DirEntry } from '../components/DirectoryModal';
+import SemesterManagerModal from '../components/SemesterManagerModal';
 import './TaskCompose.css';
 
 interface TaskComposeProps {
@@ -23,7 +25,9 @@ interface TaskComposeProps {
   taskId?: number | null;
   onTitleChange?: (title: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
-  /** Gọi sau Lưu nháp/Gửi thành công: tab mode đóng tab, route mode về danh sách. */
+  /** Gọi sau Lưu (giữ tab) thành công: báo tab cha refresh danh sách và cập nhật id tab. */
+  onSaved?: (taskId: number, title: string) => void;
+  /** Gọi sau Gửi thành công: tab mode đóng tab, route mode về danh sách. */
   onDone?: () => void;
   /** Nút Danh sách: tab mode quay về tab danh sách (giữ nháp), route mode navigate. */
   onBack?: () => void;
@@ -36,6 +40,7 @@ export interface AutoSaveResult {
   skipped?: string;
   taskId?: number;
   title: string;
+  isDraft?: boolean;
 }
 
 export interface TaskComposeHandle {
@@ -123,7 +128,7 @@ interface StudentRow {
 }
 
 const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref) => {
-  const { taskId: taskIdProp, onDone, onBack, onTitleChange: onTitleProp, onDirtyChange: onDirtyProp } = props;
+  const { taskId: taskIdProp, onSaved, onDone, onBack, onTitleChange: onTitleProp, onDirtyChange: onDirtyProp } = props;
   const { id: routeId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   // Tab mode truyền taskId (kể cả null = soạn mới); deep-link route thì đọc params
@@ -131,12 +136,14 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   const done = () => { if (onDone) onDone(); else navigate('/cong-viec'); };
   const back = () => { if (onBack) onBack(); else navigate('/cong-viec'); };
   // Ref cho callbacks để effect load không phải re-run khi parent re-render
+  const onSavedRef = useRef(onSaved);
   const onDoneRef = useRef(onDone);
   const onTitleRef = useRef(onTitleProp);
   const onDirtyRef = useRef(onDirtyProp);
   // Trạng thái của task đang sửa (null = soạn mới): lưu nháp không được kéo task đã gửi/kết thúc về Nháp
   const loadedStatusRef = useRef<string | null>(null);
   useEffect(() => {
+    onSavedRef.current = onSaved;
     onDoneRef.current = onDone;
     onTitleRef.current = onTitleProp;
     onDirtyRef.current = onDirtyProp;
@@ -152,6 +159,24 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   const [form] = Form.useForm();
   const [sourceWatch, setSourceWatch] = useState<string>('Thủ công');
   const [taskTypeWatch, setTaskTypeWatch] = useState<string>('ThongBaoDon');
+  const [semesters, setSemesters] = useState<string[]>(['HK1 2026-2027', 'HK2 2026-2027']);
+  const [semModalOpen, setSemModalOpen] = useState(false);
+
+  const reloadSemesters = useCallback(() => {
+    getManagedSemesters()
+      .then(res => {
+        if (res.success && Array.isArray(res.data)) {
+          setSemesters((res.data as SemesterItem[]).map(x => x.name));
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    reloadSemesters();
+    window.addEventListener('ctsv-semesters-change', reloadSemesters);
+    return () => window.removeEventListener('ctsv-semesters-change', reloadSemesters);
+  }, [reloadSemesters]);
 
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [existingFiles, setExistingFiles] = useState<Attachment[]>([]);
@@ -644,8 +669,14 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
     const refDateValue = values.ref_issue_date as unknown as { toISOString?: () => string } | null;
     // Tiêu đề tối đa 1 xuống dòng + vừa cột VARCHAR(255) của DB
     const cleanTitle = String(values.title || '').split('\n').slice(0, 2).join('\n').slice(0, 255);
+    // Nếu có phân công sinh viên → tự chuyển loại công việc sang Chiến dịch phân công khi lưu / chuyển tab / gửi
+    const effectiveTaskType = selectedStudents.length > 0 ? 'ChienDichPhanCong' : values.task_type;
+    if (selectedStudents.length > 0 && values.task_type !== 'ChienDichPhanCong') {
+      form.setFieldsValue({ task_type: 'ChienDichPhanCong' });
+    }
     const payload = {
       ...values,
+      task_type: effectiveTaskType,
       title: cleanTitle,
       deadline: deadlineValue ? (deadlineValue as unknown as { toISOString: () => string }).toISOString() : null,
       ref_issue_date: refDateValue ? dayjs((refDateValue as unknown as { toISOString?: () => string }).toISOString ? (refDateValue as unknown as { toISOString: () => string }).toISOString() : undefined).format('YYYY-MM-DD') : (values.ref_issue_date ? dayjs(values.ref_issue_date as string).format('YYYY-MM-DD') : null),
@@ -749,14 +780,17 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
     busyRef.current = true;
     setSaving(true);
     try {
-      // Nháp chỉ cần Tiêu đề; Học kỳ/Deadline để trống, điền sau khi Gửi
-      await persistTask(draftStatus(), { lenient: true });
+      // Lưu chỉ cần Tiêu đề; Học kỳ/Deadline để trống, điền sau khi Gửi
+      const nextStatus = draftStatus();
+      const taskId = await persistTask(nextStatus, { lenient: true });
+      const savedTitle = String(form.getFieldValue('title') || '').trim() || DEFAULT_TITLE;
       initFormRef.current = snapForm(form.getFieldsValue());
       initRecipsRef.current = recipDrafts.map(r => r.recipient_email.toLowerCase());
       initSelectedRef.current = [...selectedStudents];
       onDirtyRef.current?.(false);
+      onSavedRef.current?.(taskId, savedTitle);
       // Tab mode: giữ nguyên tab (để tiếp tục soạn/AI); route mode (deep-link) thì về danh sách
-      if (onDone) message.success('Đã lưu nháp'); else done();
+      if (onDone) message.success(nextStatus === 'Nháp' ? 'Đã lưu nháp' : 'Đã lưu thay đổi'); else done();
       return true;
     } catch (e) {
       // Chỉ thiếu Tiêu đề (DB bắt buộc) → báo ngay tại ô, không hiện toast
@@ -803,13 +837,14 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
     if (!computeConfirmNeeded()) return { saved: false, title: tabTitle };
     busyRef.current = true;
     try {
-      const taskId = await persistTask(draftStatus(), { lenient: true });
+      const nextStatus = draftStatus();
+      const taskId = await persistTask(nextStatus, { lenient: true });
       // Đã lưu → chụp lại ảnh gốc để lần sau không coi là còn thay đổi
       initFormRef.current = snapForm(form.getFieldsValue());
       initRecipsRef.current = recipDrafts.map(r => r.recipient_email.toLowerCase());
       initSelectedRef.current = [...selectedStudents];
       onDirtyRef.current?.(false);
-      return { saved: true, title: tabTitle, taskId };
+      return { saved: true, title: tabTitle, taskId, isDraft: nextStatus === 'Nháp' };
     } catch (e) {
       const fields = (e as { errorFields?: Array<{ name?: (string | number)[] }> })?.errorFields
         ?.map(f => FIELD_LABELS[String(f.name?.[0])] || String(f.name?.[0] ?? ''))
@@ -863,7 +898,7 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   // Cụm nút hành động: render ở header trên + cột trái sticky (cùng hàm, cùng state)
   const actionButtons = (
     <>
-      <Button block icon={<SaveOutlined />} loading={saving} onClick={handleSaveDraft}>Lưu nháp</Button>
+      <Button block icon={<SaveOutlined />} loading={saving} onClick={handleSaveDraft}>Lưu</Button>
       <Checkbox checked={includeAssignments} onChange={e => setIncludeAssignments(e.target.checked)} style={{ marginLeft: 0, fontSize: 13 }}>
         Kèm bảng phân công trong email
       </Checkbox>
@@ -932,7 +967,6 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
                   <Select onChange={(v) => setSourceWatch(v)} options={[
                     { value: 'Thủ công', label: 'Tạo thủ công' },
                     { value: 'E-Office', label: 'Từ văn bản eOffice' },
-                    { value: 'OCR PDF', label: 'Trích xuất AI (OCR)' },
                   ]} />
                 </Form.Item>
                 <Form.Item name="task_type" label="Loại công việc" style={{ marginBottom: 0 }}>
@@ -944,7 +978,7 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
               </div>
 
               {sourceWatch === 'E-Office' && (
-                <Card size="small" style={{ marginTop: 12, backgroundColor: '#f6ffed', borderColor: '#b7eb8f' }} title="Tham chiếu eOffice">
+                <Card size="small" style={{ marginTop: 12, backgroundColor: 'var(--surface-tint)', borderColor: 'var(--surface-tint-border)' }} title="Tham chiếu eOffice">
                   <Form.Item name="ref_doc_number" label="Số đến/đi" style={{ marginBottom: 8 }}>
                     <Input placeholder="VD: 1575/KH-ĐHĐL" />
                   </Form.Item>
@@ -1113,12 +1147,21 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
           {/* Cột phải sticky: Thiết lập + File */}
           <div className="tc-side">
             <Card size="small" className="tc-card" title="Thiết lập">
-              <Form.Item name="semester" label="Học kỳ" rules={[{ required: true, message: 'Chọn học kỳ' }]}>
-                {/* Năm học mới: thêm option vào đúng chỗ này */}
-                <Select placeholder="VD: HK1 2026-2027" options={[
-                  { value: 'HK1 2026-2027', label: 'HK1 2026-2027' },
-                  { value: 'HK2 2026-2027', label: 'HK2 2026-2027' },
-                ]} />
+              <Form.Item label="Học kỳ" required style={{ marginBottom: 16 }}>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Form.Item name="semester" noStyle rules={[{ required: true, message: 'Chọn học kỳ' }]}>
+                    <Select
+                      style={{ width: '100%' }}
+                      placeholder="VD: HK1 2026-2027"
+                      options={semesters.map(s => ({ value: s, label: s }))}
+                    />
+                  </Form.Item>
+                  <Button
+                    icon={<SettingOutlined />}
+                    title="Thêm / sửa / xóa học kỳ"
+                    onClick={() => setSemModalOpen(true)}
+                  />
+                </Space.Compact>
               </Form.Item>
               <Form.Item name="deadline" label="Deadline" rules={[{ required: true, message: 'Chọn deadline' }]}>
                 <DatePicker showTime format="DD/MM/YYYY HH:mm" style={{ width: '100%' }} />
@@ -1237,6 +1280,12 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
         onUpdateClassEmail={dirUpdateClassEmail}
         onAddCc={dirAddCc}
         onUpdateCc={dirUpdateCc}
+      />
+
+      <SemesterManagerModal
+        open={semModalOpen}
+        onClose={() => setSemModalOpen(false)}
+        onChanged={(list) => setSemesters(list.map(x => x.name))}
       />
     </div>
   );

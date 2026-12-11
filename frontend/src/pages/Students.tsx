@@ -631,7 +631,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
           </Form.Item>
 
           {taskAttachments.length > 0 && (
-            <Card size="small" style={{ marginBottom: 16, backgroundColor: '#f6ffed', borderColor: '#b7eb8f' }}>
+            <Card size="small" style={{ marginBottom: 16, backgroundColor: 'var(--surface-tint)', borderColor: 'var(--surface-tint-border)' }}>
               <div style={{ fontWeight: 500, marginBottom: 8, color: '#389e0d' }}>
                 <PaperClipOutlined /> Các file đính kèm trong công việc ({taskAttachments.length}):
               </div>

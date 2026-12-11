@@ -249,10 +249,6 @@ const DirectoryModal: React.FC<DirectoryModalProps> = (props) => {
           DB đang trống nên preset tạm dùng danh sách mặc định — thêm dòng đầu tiên để chuyển sang dùng DB.
         </div>
       )}
-      <div style={{ marginBottom: 12, color: '#8c8c8c', fontSize: 12 }}>
-        Tick chọn người → Giảng viên/Lớp vào mục <strong>To</strong>, Cc vào mục <strong>Cc</strong> → bấm “Thêm vào người nhận”.
-        Tick từ 2 dòng trở lên để hiện nút <strong>Xóa đã chọn</strong> (GV/Lớp chỉ gỡ hòm thư, Cc xoá hẳn).
-      </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
         <div>

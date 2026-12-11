@@ -96,7 +96,7 @@ const buildPreviewDom = (rows: AssignmentPreviewRow[]): HTMLElement => {
   }
   const hint = document.createElement('div');
   hint.className = 'tc-assign-preview-note';
-  hint.textContent = 'Bảng xem trước — không lưu vào nội dung email.';
+  hint.textContent = 'Bảng xem trước';
   wrap.appendChild(hint);
 
   return wrap;

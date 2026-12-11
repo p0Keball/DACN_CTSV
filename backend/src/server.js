@@ -1628,16 +1628,25 @@ app.get('/api/files/search', async (req, res) => {
 // === BÁO CÁO TỔNG HỢP (Gói 6, chỉ đọc) ===
 const REPORT_GROUPS = ['day', 'week', 'month', 'quarter', 'year'];
 
-// 1. Công việc theo kỳ: group=day|week|month|quarter|year, from/to ISO (optional)
+// 1. Công việc theo kỳ: group=day|week|month|quarter|year, from/to ISO (optional), semester=HK1|HK2|<exact> (optional)
 app.get('/api/reports/tasks', async (req, res) => {
   const group = REPORT_GROUPS.includes(String(req.query.group)) ? req.query.group : 'month';
-  const { from, to } = req.query;
+  const { from, to, semester } = req.query;
   try {
     await closeExpiredTasks();
     const conds = ['created_by = $1', 'deadline IS NOT NULL'];
     const params = [req.user.id];
-    if (from) { params.push(from); conds.push(`deadline >= $${params.length}`); }
-    if (to) { params.push(to); conds.push(`deadline <= $${params.length}`); }
+    if (from) { params.push(from); conds.push(`deadline::date >= $${params.length}::date`); }
+    if (to) { params.push(to); conds.push(`deadline::date <= $${params.length}::date`); }
+    const sem = String(semester || '').trim();
+    if (sem === 'HK1') {
+      conds.push(`(semester ILIKE 'HK1%' OR semester = 'Học kỳ I')`);
+    } else if (sem === 'HK2') {
+      conds.push(`(semester ILIKE 'HK2%' OR semester = 'Học kỳ II')`);
+    } else if (sem) {
+      params.push(sem);
+      conds.push(`semester = $${params.length}`);
+    }
     const result = await pool.query(
       `SELECT to_char(date_trunc('${group}', deadline), 'YYYY-MM-DD') AS period,
               COUNT(*) AS total,
@@ -1650,7 +1659,76 @@ app.get('/api/reports/tasks', async (req, res) => {
        GROUP BY 1 ORDER BY 1`,
       params
     );
-    res.json({ success: true, data: result.rows, group });
+    res.json({ success: true, data: result.rows, group, semester: sem || null });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+// === QUẢN LÝ DANH SÁCH HỌC KỲ (dùng cho bộ lọc Công việc & trang Soạn) ===
+const ALLOWED_TERMS = ['HK1', 'HK2', 'HK3'];
+function validateSemesterInput(termRaw, yearRaw) {
+  const term = String(termRaw ?? '').trim().toUpperCase();
+  const academicYear = String(yearRaw ?? '').trim();
+  if (!ALLOWED_TERMS.includes(term)) {
+    return { error: 'Học kỳ chỉ nhận HK1, HK2 hoặc HK3' };
+  }
+  const m = academicYear.match(/^(\d{4})-(\d{4})$/);
+  if (!m) {
+    return { error: 'Nhập lại niên khóa đúng định dạng (vd: 2027-2028)' };
+  }
+  const y1 = Number(m[1]);
+  const y2 = Number(m[2]);
+  if (y1 < 2000 || y1 > 2100 || y2 !== y1 + 1) {
+    return { error: 'Nhập lại niên khóa (năm sau phải liền kề, vd: 2027-2028)' };
+  }
+  return { term, academicYear, name: `${term} ${academicYear}` };
+}
+
+app.get('/api/semesters', async (_req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, term, academic_year, name, created_at FROM semesters ORDER BY academic_year DESC, term ASC, id ASC'
+    );
+    res.json({ success: true, data: result.rows });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.post('/api/semesters', async (req, res) => {
+  const parsed = validateSemesterInput(req.body?.term, req.body?.academic_year);
+  if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+  try {
+    const dup = await pool.query('SELECT id FROM semesters WHERE name = $1', [parsed.name]);
+    if (dup.rows.length > 0) {
+      return res.status(400).json({ success: false, message: `Học kỳ "${parsed.name}" đã tồn tại` });
+    }
+    const result = await pool.query(
+      'INSERT INTO semesters (term, academic_year, name) VALUES ($1, $2, $3) RETURNING id, term, academic_year, name, created_at',
+      [parsed.term, parsed.academicYear, parsed.name]
+    );
+    res.json({ success: true, data: result.rows[0] });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.put('/api/semesters/:id', async (req, res) => {
+  const parsed = validateSemesterInput(req.body?.term, req.body?.academic_year);
+  if (parsed.error) return res.status(400).json({ success: false, message: parsed.error });
+  try {
+    const dup = await pool.query('SELECT id FROM semesters WHERE name = $1 AND id != $2', [parsed.name, req.params.id]);
+    if (dup.rows.length > 0) {
+      return res.status(400).json({ success: false, message: `Học kỳ "${parsed.name}" đã tồn tại` });
+    }
+    const result = await pool.query(
+      'UPDATE semesters SET term = $1, academic_year = $2, name = $3 WHERE id = $4 RETURNING id, term, academic_year, name, created_at',
+      [parsed.term, parsed.academicYear, parsed.name, req.params.id]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy học kỳ' });
+    res.json({ success: true, data: result.rows[0] });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+app.delete('/api/semesters/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM semesters WHERE id = $1', [req.params.id]);
+    res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 

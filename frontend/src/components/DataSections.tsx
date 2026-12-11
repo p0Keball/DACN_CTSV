@@ -177,7 +177,7 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
                       borderRadius: 8,
                       padding: 4,
                       cursor: 'pointer',
-                      background: isToday ? '#f6ffed' : 'var(--surface-card)',
+                      background: isToday ? 'var(--surface-tint)' : 'var(--surface-card)',
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: isToday || isActive ? 700 : 400, color: isToday ? '#237804' : 'inherit' }}>
