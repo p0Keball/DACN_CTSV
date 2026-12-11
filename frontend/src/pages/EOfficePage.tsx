@@ -184,7 +184,7 @@ const EOfficePage: React.FC = () => {
             <div>
               <strong>File đính kèm ({detail.attachments?.length || 0})</strong>
               {(detail.attachments || []).map(a => (
-                <div key={a.id} style={{ padding: '6px 0', borderBottom: '1px solid #f0f0f0', fontSize: 13 }}>
+                <div key={a.id} style={{ padding: '6px 0', borderBottom: '1px solid var(--surface-border)', fontSize: 13 }}>
                   <FileTextOutlined style={{ marginRight: 8, color: '#1677ff' }} />
                   {a.fileName}
                   <Tag style={{ marginLeft: 8 }}>{a.relationshipType}</Tag>
@@ -215,8 +215,8 @@ const EOfficePage: React.FC = () => {
                         gap: 12,
                         padding: '8px 12px',
                         borderRadius: 6,
-                        border: '1px solid #f0f0f0',
-                        background: '#fafafa',
+                        border: '1px solid var(--surface-border)',
+                        background: 'var(--surface-alt)',
                         cursor: 'pointer',
                       }}
                     >

@@ -7,3 +7,21 @@ body {
   background-color: #f4f7fb;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 }
+
+/* Bề mặt dùng chung: đổi theo chế độ sáng/tối (bật bằng menu tài khoản) */
+:root {
+  --surface-card: #ffffff;
+  --surface-alt: #fafafa;
+  --surface-layout: #f4f7fb;
+  --surface-border: #f0f0f0;
+  --text-strong: #1f1f1f;
+}
+
+body.dark-mode {
+  --surface-card: #141414;
+  --surface-alt: #1f1f1f;
+  --surface-layout: #0a0a0a;
+  --surface-border: #303030;
+  --text-strong: #f0f0f0;
+  background-color: #0a0a0a;
+}

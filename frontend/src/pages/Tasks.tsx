@@ -431,7 +431,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
                     {recipients.length === 0 && <span style={{ color: '#999' }}>Chưa có người nhận</span>}
                   </div>
                   <Divider>Tập tin đính kèm</Divider>
-                  <Card size="small" style={{ backgroundColor: '#fafafa' }}>
+                  <Card size="small" style={{ backgroundColor: 'var(--surface-alt)' }}>
                     <Space orientation="vertical">
                       {attachments.map(a => (
                         a.file_exists === false ? (

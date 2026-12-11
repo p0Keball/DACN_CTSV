@@ -193,7 +193,7 @@ const ActivityOverview: React.FC = () => {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {data.upcoming_sessions.map(s => (
-                  <div key={s.id} style={{ borderBottom: '1px solid #f0f0f0', paddingBottom: 8 }}>
+                  <div key={s.id} style={{ borderBottom: '1px solid var(--surface-border)', paddingBottom: 8 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <strong style={{ color: '#237804' }}>{s.name}</strong>
                       <Tag color={sessionStatusColor(s.status)}>{s.status}</Tag>

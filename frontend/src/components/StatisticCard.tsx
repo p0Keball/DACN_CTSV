@@ -64,7 +64,7 @@ const StatisticCard: React.FC<StatisticCardProps> = ({ stats, draftCount = 0 }) 
           <Card
             hoverable
             onClick={() => navigate('/cong-viec')}
-            style={{ borderRadius: 12, border: '1px solid #f0f0f0', height: '100%' }}
+            style={{ borderRadius: 12, border: '1px solid var(--surface-border)', height: '100%' }}
             styles={{ body: { padding: '18px 20px' } }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>

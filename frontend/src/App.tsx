@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useParams, useNavigate } from 'react-router-dom';
-import { Layout, ConfigProvider } from 'antd';
+import { Layout, ConfigProvider, theme } from 'antd';
 import Header from './components/Header';
 import Dashboard from './pages/Dashboard';
 import Students from './pages/Students';
@@ -11,6 +11,7 @@ import EOfficePage from './pages/EOfficePage';
 import Activities from './pages/Activities';
 import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
+import { isDarkMode, syncDarkModeClass } from './utils/themeMode';
 
 const { Content } = Layout;
 
@@ -54,7 +55,7 @@ const PageContent: React.FC = () => {
   // Gói 7: chưa đăng nhập → chỉ được ở trang đăng nhập
   if (!loggedIn && location.pathname !== '/dang-nhap') {
     return (
-      <Content style={{ padding: '24px', background: '#f4f7fb', display: 'flex', justifyContent: 'center' }}>
+      <Content style={{ padding: '24px', background: 'var(--surface-layout)', display: 'flex', justifyContent: 'center' }}>
         <Navigate to="/dang-nhap" replace />
       </Content>
     );
@@ -62,7 +63,7 @@ const PageContent: React.FC = () => {
   return (
     <Content style={{
       padding: '24px',
-      background: '#f4f7fb',
+      background: 'var(--surface-layout)',
       display: 'flex',
       justifyContent: 'center'
     }}>
@@ -90,12 +91,34 @@ const PageContent: React.FC = () => {
 };
 
 const App: React.FC = () => {
+  // Chế độ tối do menu tài khoản ở Header bật/tắt (lưu localStorage)
+  const [dark, setDark] = useState<boolean>(isDarkMode);
+
+  useEffect(() => {
+    const onChange = () => setDark(isDarkMode());
+    window.addEventListener('ctsv-theme-change', onChange);
+    return () => window.removeEventListener('ctsv-theme-change', onChange);
+  }, []);
+
+  useEffect(() => {
+    syncDarkModeClass(dark);
+  }, [dark]);
+
   return (
-    // Ghi đè tông màu chủ đạo thành Xanh lá (giống E-Office DLU)
-    <ConfigProvider theme={{ token: { colorPrimary: '#237804', colorInfo: '#237804' } }}>
+    // Ghi đè tông màu chủ đạo thành Xanh lá (giống E-Office DLU) + đổi theme sáng/tối
+    <ConfigProvider
+      theme={{
+        algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+        token: {
+          colorPrimary: '#237804',
+          colorInfo: '#237804',
+          colorBgLayout: dark ? '#0a0a0a' : '#f4f7fb',
+        },
+      }}
+    >
       <Router>
         {/* Layout tổng không còn Sidebar nên không cần Layout lồng nhau hay marginLeft */}
-        <Layout style={{ minHeight: '100vh', background: '#f4f7fb' }}>
+        <Layout style={{ minHeight: '100vh', background: 'var(--surface-layout)' }}>
 
           {/* Header đã được cấu hình position: sticky bên trong component */}
           <Header />

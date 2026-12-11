@@ -44,10 +44,10 @@ const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : 0);
 const summaryStyle: React.CSSProperties = {
   flex: 1,
   minWidth: 140,
-  background: '#fafafa',
+  background: 'var(--surface-alt)',
   padding: '12px 16px',
   borderRadius: 8,
-  border: '1px solid #f0f0f0',
+  border: '1px solid var(--surface-border)',
   display: 'flex',
   flexDirection: 'column',
   gap: 4,

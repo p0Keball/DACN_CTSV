@@ -117,7 +117,7 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
   };
 
   return (
-    <div style={{ marginTop: '24px', background: '#fff', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
+    <div style={{ marginTop: '24px', background: 'var(--surface-card)', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
       <h3 style={{ marginBottom: '20px' }}>Công việc gần đây</h3>
       <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
         {/* BÊN TRÁI: lịch tháng này */}
@@ -157,11 +157,11 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
                       minHeight: 64,
                       minWidth: 0, // khóa ô không dãn theo chữ dài (lưới 7 cột cố định)
                       overflow: 'hidden',
-                      border: isActive ? '2px solid #237804' : '1px solid #f0f0f0',
+                      border: isActive ? '2px solid #237804' : '1px solid var(--surface-border)',
                       borderRadius: 8,
                       padding: 4,
                       cursor: 'pointer',
-                      background: isToday ? '#f6ffed' : '#fff',
+                      background: isToday ? '#f6ffed' : 'var(--surface-card)',
                     }}
                   >
                     <div style={{ fontSize: 12, fontWeight: isToday || isActive ? 700 : 400, color: isToday ? '#237804' : 'inherit' }}>
@@ -204,7 +204,7 @@ const DataSections: React.FC<DataSectionsProps> = ({ tasks = [] }) => {
         </div>
 
         {/* BÊN PHẢI: công việc của ngày đang trỏ tới */}
-        <div style={{ flex: '1 1 320px', minWidth: 280, borderLeft: '1px solid #f0f0f0', paddingLeft: 24 }}>
+        <div style={{ flex: '1 1 320px', minWidth: 280, borderLeft: '1px solid var(--surface-border)', paddingLeft: 24 }}>
           <h4 style={{ marginBottom: 12 }}>
             Công việc ngày {fmtDate(active.y, active.m, active.d)}
             <Tag style={{ marginLeft: 8 }}>{activeTasks.length} việc</Tag>

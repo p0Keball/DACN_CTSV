@@ -45,7 +45,7 @@
   border: 1px solid #d9d9d9;
   border-radius: 6px;
   overflow: hidden;
-  background: #fff;
+  background: var(--surface-card);
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
@@ -62,8 +62,8 @@
   display: flex;
   gap: 2px;
   padding: 6px 8px;
-  border-bottom: 1px solid #f0f0f0;
-  background: #fafafa;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface-alt);
   flex-wrap: wrap;
 }
 
@@ -125,7 +125,7 @@
 }
 
 .tc-assign-preview th {
-  background: #fafafa;
+  background: var(--surface-alt);
   font-weight: 600;
 }
 

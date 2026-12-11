@@ -113,7 +113,7 @@ const NotificationBell: React.FC = () => {
 
   const panel = (
     <div style={{ width: 400, maxWidth: 'calc(100vw - 48px)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid #f0f0f0' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--surface-border)' }}>
         <Text strong style={{ fontSize: 15 }}>Thông báo công việc</Text>
         <Button type="link" size="small" icon={<CheckOutlined />} disabled={unreadCount === 0} onClick={markAllRead}>
           Đánh dấu tất cả đã đọc

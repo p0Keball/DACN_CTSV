@@ -47,10 +47,10 @@ const rate = (done: string | number, total: string | number) => {
 const summaryCardStyle: React.CSSProperties = {
   flex: 1,
   minWidth: 150,
-  background: '#fafafa',
+  background: 'var(--surface-alt)',
   padding: '12px 16px',
   borderRadius: '8px',
-  border: '1px solid #f0f0f0',
+  border: '1px solid var(--surface-border)',
   display: 'flex',
   flexDirection: 'column',
   gap: '4px',
@@ -105,7 +105,7 @@ const Reports: React.FC = () => {
 
   return (
     <div style={{ marginTop: '24px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      <Card style={{ borderRadius: '12px', background: '#f8f9fa' }} styles={{ body: { padding: '16px' } }}>
+      <Card style={{ borderRadius: '12px', background: 'var(--surface-alt)' }} styles={{ body: { padding: '16px' } }}>
         <Row gutter={12} align="middle">
           <Col>
             <Select style={{ width: 140 }} value={group} onChange={handleGroupChange} options={GROUP_OPTIONS} />

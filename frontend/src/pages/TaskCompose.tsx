@@ -1142,9 +1142,9 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
               </Form.Item>
               {/* File đã có của task (upload tay / đồng bộ eOffice): bấm xem ngay, × để xóa */}
               {existingFiles.length > 0 && (
-                <div style={{ marginBottom: 8, background: '#fafafa', borderRadius: 6, padding: '4px 8px' }}>
+                <div style={{ marginBottom: 8, background: 'var(--surface-alt)', borderRadius: 6, padding: '4px 8px' }}>
                   {existingFiles.map(f => (
-                    <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0', borderBottom: '1px solid #f0f0f0' }}>
+                    <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0', borderBottom: '1px solid var(--surface-border)' }}>
                       <FileTextOutlined style={{ color: '#1677ff' }} />
                       <a href={resolveFileUrl(f.file_url)} target="_blank" rel="noreferrer" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {f.file_name}

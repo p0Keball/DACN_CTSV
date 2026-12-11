@@ -67,10 +67,10 @@ const MonthlyReport: React.FC<MonthlyReportProps> = ({ tasks = [] }) => {
           <Col key={item.label} xs={12} sm={8} md={4} flex="1">
             <div
               style={{
-                background: '#fafafa',
+                background: 'var(--surface-alt)',
                 padding: '14px 16px',
                 borderRadius: 10,
-                border: '1px solid #f0f0f0',
+                border: '1px solid var(--surface-border)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,

@@ -493,7 +493,7 @@ const StudentList: React.FC<StudentListProps> = ({ searchText, selectedClass, on
             extra={<Button type="text" onClick={closeStudentPanel}>Đóng ✕</Button>}
             style={{ flex: '1 1 48%', minWidth: 0, position: 'sticky', top: 0 }}
           >
-            <Descriptions bordered column={2} size="small" labelStyle={{ width: '130px', background: '#fafafa', fontWeight: 500 }}>
+            <Descriptions bordered column={2} size="small" labelStyle={{ width: '130px', background: 'var(--surface-alt)', fontWeight: 500 }}>
               <Descriptions.Item label="Họ và tên" span={2}><strong style={{ fontSize: '15px' }}>{`${selectedStudent.FirstName} ${selectedStudent.LastName}`}</strong></Descriptions.Item>
               <Descriptions.Item label="Mã số SV">{selectedStudent.StudentID}</Descriptions.Item>
               <Descriptions.Item label="Lớp">{selectedStudent.ClassStudentID}</Descriptions.Item>
@@ -1000,7 +1000,7 @@ const TeacherList: React.FC<TeacherListProps> = ({ searchText, onOpenClassStuden
             extra={<Button type="text" onClick={() => setSelectedTeacher(null)}>Đóng ✕</Button>}
             style={{ flex: '1 1 48%', minWidth: 0, position: 'sticky', top: 0 }}
           >
-            <Descriptions bordered column={1} size="small" labelStyle={{ width: '140px', background: '#fafafa', fontWeight: 500 }}>
+            <Descriptions bordered column={1} size="small" labelStyle={{ width: '140px', background: 'var(--surface-alt)', fontWeight: 500 }}>
               <Descriptions.Item label="Họ và tên"><strong>{selectedTeacher.full_name}</strong></Descriptions.Item>
               <Descriptions.Item label="Khoa / Bộ môn">{selectedTeacher.department || 'Khoa Công nghệ Thông tin'}</Descriptions.Item>
               <Descriptions.Item label="Email">{selectedTeacher.email || '—'}</Descriptions.Item>
@@ -1353,7 +1353,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({ searchText, onOpenCla
             extra={<Button type="text" onClick={() => setSelectedClassRow(null)}>Đóng ✕</Button>}
             style={{ flex: '1 1 48%', minWidth: 0, position: 'sticky', top: 0 }}
           >
-            <Descriptions bordered column={1} size="small" labelStyle={{ width: '150px', background: '#fafafa', fontWeight: 500 }}>
+            <Descriptions bordered column={1} size="small" labelStyle={{ width: '150px', background: 'var(--surface-alt)', fontWeight: 500 }}>
               <Descriptions.Item label="Mã lớp"><strong>{selectedClassRow.class_code}</strong></Descriptions.Item>
               <Descriptions.Item label="Tên lớp">{selectedClassRow.class_name}</Descriptions.Item>
               <Descriptions.Item label="Email lớp">{selectedClassRow.email || '—'}</Descriptions.Item>
@@ -1470,10 +1470,10 @@ const AcademicManagement: React.FC = () => {
   };
 
   return (
-    <div style={{ background: '#fff', padding: '24px', borderRadius: '8px', minHeight: '80vh' }}>
+    <div style={{ background: 'var(--surface-card)', padding: '24px', borderRadius: '8px', minHeight: '80vh' }}>
       
       {/* --- THANH CÔNG CỤ DÙNG CHUNG (TỐI TÂN) --- */}
-      <Card style={{ marginBottom: '20px', background: '#f8f9fa' }} bodyStyle={{ padding: '16px' }}>
+      <Card style={{ marginBottom: '20px', background: 'var(--surface-alt)' }} bodyStyle={{ padding: '16px' }}>
         <Space size="middle" wrap style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
           
           <Space>

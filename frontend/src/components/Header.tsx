@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Layout, Menu, Avatar, Space, Typography, Dropdown, message } from 'antd';
+import { Layout, Menu, Avatar, Space, Typography, Dropdown, Switch } from 'antd';
 import {
   DashboardOutlined,
   UnorderedListOutlined,
@@ -9,13 +9,15 @@ import {
   InboxOutlined,
   ReadOutlined,
   SettingOutlined,
-  UserSwitchOutlined,
   LogoutOutlined,
   DownOutlined,
+  MoonOutlined,
+  SunOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { getMe, logout } from '../services/api';
 import NotificationBell from './NotificationBell';
+import { applyDarkMode, isDarkMode } from '../utils/themeMode';
 
 const { Header: AntHeader } = Layout;
 const { Text } = Typography;
@@ -40,6 +42,14 @@ const Header: React.FC = () => {
   const username = localStorage.getItem('ctsv_user') || 'Trợ lý CTSV';
   const [role, setRole] = useState<string>(() => localStorage.getItem('ctsv_role') || 'admin');
   const loggedIn = !!localStorage.getItem('ctsv_token');
+  // Chế độ tối: bật/tắt ngay trong menu tài khoản
+  const [dark, setDark] = useState<boolean>(isDarkMode);
+
+  useEffect(() => {
+    const onChange = () => setDark(isDarkMode());
+    window.addEventListener('ctsv-theme-change', onChange);
+    return () => window.removeEventListener('ctsv-theme-change', onChange);
+  }, []);
 
   useEffect(() => {
     if (!loggedIn) return;
@@ -55,16 +65,39 @@ const Header: React.FC = () => {
 
   const doLogout = () => { logout(); navigate('/dang-nhap'); };
 
-  // Menu tài khoản: cài đặt & phân quyền / chuyển đổi tài khoản / đăng xuất.
+  // Menu tài khoản: cài đặt & phân quyền / bật-tắt chế độ tối / đăng xuất.
   const accountMenu = {
     onClick: ({ key }: { key: string }) => {
       if (key === 'settings') navigate('/cai-dat');
-      else if (key === 'switch') { doLogout(); message.info('Đã đăng xuất — đăng nhập tài khoản khác'); }
+      else if (key === 'dark') applyDarkMode(!isDarkMode()); // bấm cả dòng cũng đổi (công tắc tự chặn nổi bọt)
       else if (key === 'logout') doLogout();
     },
     items: [
       { key: 'settings', icon: <SettingOutlined />, label: 'Cài đặt & Tài khoản' },
-      { key: 'switch', icon: <UserSwitchOutlined />, label: 'Chuyển đổi tài khoản' },
+      {
+        key: 'dark',
+        icon: dark ? <MoonOutlined /> : <SunOutlined />,
+        label: (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 16,
+              minWidth: 168,
+            }}
+          >
+            <span>Chế độ tối</span>
+            <Switch
+              size="small"
+              checked={dark}
+              onChange={(checked) => applyDarkMode(checked)}
+              onClick={(_, e) => e.stopPropagation()}
+              aria-label="Bật tắt chế độ tối"
+            />
+          </div>
+        ),
+      },
       { type: 'divider' as const },
       { key: 'logout', icon: <LogoutOutlined />, label: 'Đăng xuất', danger: true },
     ],
@@ -77,12 +110,12 @@ const Header: React.FC = () => {
         top: 0,
         zIndex: 1000,
         width: '100%',
-        background: '#ffffff',
+        background: 'var(--surface-card)',
         padding: '0 24px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        borderBottom: '1px solid #f0f0f0',
+        borderBottom: '1px solid var(--surface-border)',
         height: '64px',
       }}
     >
@@ -97,7 +130,7 @@ const Header: React.FC = () => {
           <div style={{ backgroundColor: '#237804', borderRadius: '8px', padding: '6px', display: 'flex' }}>
             <ReadOutlined style={{ fontSize: '20px', color: '#ffffff' }} />
           </div>
-          <div style={{ fontWeight: 'bold', fontSize: '13px', color: '#1f1f1f', lineHeight: '1.3' }}>
+          <div style={{ fontWeight: 'bold', fontSize: '13px', color: 'var(--text-strong)', lineHeight: '1.3' }}>
             TRỢ LÝ<br />CTSV
           </div>
         </div>
