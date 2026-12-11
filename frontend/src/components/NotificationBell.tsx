@@ -22,6 +22,7 @@ interface Notif {
   kind: NotifKind;
   title: string;
   deadline?: string;
+  createdAt?: string;
   priority?: string;
   status?: string;
 }
@@ -78,24 +79,31 @@ const NotificationBell: React.FC = () => {
     for (const t of tasks) {
       const done = t.status === 'Kết thúc';
       const dl = t.deadline ? dayjs(t.deadline) : null;
+      const created = (t as Task & { created_at?: string }).created_at;
       if (!done && dl?.isValid()) {
         if (dl.isBefore(now)) {
-          list.push({ id: `overdue-${t.id}`, taskId: t.id, kind: 'overdue', title: t.title, deadline: t.deadline, priority: t.priority, status: t.status });
+          list.push({ id: `overdue-${t.id}`, taskId: t.id, kind: 'overdue', title: t.title, deadline: t.deadline, createdAt: created, priority: t.priority, status: t.status });
           continue;
         }
         if (dl.diff(now, 'day') <= 3) {
-          list.push({ id: `upcoming-${t.id}`, taskId: t.id, kind: 'upcoming', title: t.title, deadline: t.deadline, priority: t.priority, status: t.status });
+          list.push({ id: `upcoming-${t.id}`, taskId: t.id, kind: 'upcoming', title: t.title, deadline: t.deadline, createdAt: created, priority: t.priority, status: t.status });
           continue;
         }
       }
       // Công việc mới tạo/gửi trong 7 ngày (có deadline hoặc không)
-      const created = (t as Task & { created_at?: string }).created_at;
       if (['Nháp', 'Đã gửi'].includes(t.status || '') && (!created || dayjs(created).isAfter(now.subtract(7, 'day')))) {
-        list.push({ id: `new-${t.id}`, taskId: t.id, kind: 'new', title: t.title, deadline: t.deadline, priority: t.priority, status: t.status });
+        list.push({ id: `new-${t.id}`, taskId: t.id, kind: 'new', title: t.title, deadline: t.deadline, createdAt: created, priority: t.priority, status: t.status });
       }
     }
+    // Mới nhất lên đầu: ưu tiên ngày tạo công việc, thiếu thì lấy deadline; cùng thời điểm thì ưu tiên quá hạn > sắp đến hạn > mới
+    const timeOf = (n: Notif) => {
+      const c = n.createdAt ? dayjs(n.createdAt) : null;
+      if (c?.isValid()) return c.valueOf();
+      const d = n.deadline ? dayjs(n.deadline) : null;
+      return d?.isValid() ? d.valueOf() : 0;
+    };
     const order: Record<NotifKind, number> = { overdue: 0, upcoming: 1, new: 2 };
-    return list.sort((a, b) => order[a.kind] - order[b.kind]).slice(0, 30);
+    return list.sort((a, b) => timeOf(b) - timeOf(a) || order[a.kind] - order[b.kind]).slice(0, 30);
   }, [tasks]);
 
   const unreadCount = notifs.filter(n => !readIds.has(n.id)).length;
@@ -157,6 +165,7 @@ const NotificationBell: React.FC = () => {
                 </div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   {unread ? 'Chưa đọc' : 'Đã đọc'}{n.status ? ` • ${n.status}` : ''}
+                  {n.createdAt ? ` • Tạo ${dayjs(n.createdAt).format('DD/MM/YYYY')}` : ''}
                 </Text>
               </div>
               {unread && <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#1677ff', marginTop: 6, flexShrink: 0 }} />}

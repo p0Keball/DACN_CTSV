@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Input, Select, Collapse, Table, Button, Modal, Tag, Tooltip, message, Popconfirm, Space } from 'antd';
+import React, { useMemo, useState, useEffect } from 'react';
+import { Card, Input, Select, Collapse, Table, Button, Modal, Tag, Tooltip, message, Popconfirm, Space, DatePicker } from 'antd';
 import {
   FilePdfOutlined, FileWordOutlined, FileExcelOutlined, FileImageOutlined,
   FileOutlined, LinkOutlined, DownloadOutlined, DeleteOutlined,
@@ -86,6 +86,8 @@ const RecordsPage: React.FC = () => {
   const [submitted, setSubmitted] = useState('');
   const [fileType, setFileType] = useState('');
   const [source, setSource] = useState('');
+  // Lọc theo tháng bằng lịch ('' = tất cả tháng)
+  const [monthFilter, setMonthFilter] = useState<string>('');
   const [results, setResults] = useState<FileRow[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -172,6 +174,19 @@ const RecordsPage: React.FC = () => {
 
   const searching_mode = submitted !== '';
 
+  // Lọc tháng: áp cho cả tủ theo tháng lẫn kết quả tìm kiếm (client-side)
+  const monthKeys = useMemo(() => new Set(months.map(m => m.month)), [months]);
+  const visibleMonths = useMemo(
+    () => (monthFilter ? months.filter(m => m.month === monthFilter) : months),
+    [months, monthFilter]
+  );
+  const visibleResults = useMemo(
+    () => (monthFilter
+      ? results.filter(r => r.task_created && dayjs(r.task_created).format('YYYY-MM') === monthFilter)
+      : results),
+    [results, monthFilter]
+  );
+
   return (
     <div>
       <h2 style={{ marginBottom: '20px' }}>Hồ sơ — Tủ file tập trung</h2>
@@ -186,6 +201,19 @@ const RecordsPage: React.FC = () => {
             onSearch={submitSearch}
             allowClear
           />
+          {/* Lọc tháng bằng lịch — chỉ chọn được tháng đang có file */}
+          <DatePicker
+            picker="month"
+            format="MM/YYYY"
+            placeholder="Chọn tháng"
+            style={{ width: 150 }}
+            value={monthFilter ? dayjs(`${monthFilter}-01`) : null}
+            onChange={v => setMonthFilter(v ? v.format('YYYY-MM') : '')}
+            allowClear
+            disabled={months.length === 0}
+            title="Lọc hồ sơ theo tháng tạo công việc"
+            disabledDate={d => !monthKeys.has(d.format('YYYY-MM'))}
+          />
           <Select style={{ width: 150 }} value={fileType} onChange={v => { setFileType(v); if (submitted) runSearch(submitted, v, source); }} options={TYPE_OPTIONS} />
           <Select style={{ width: 150 }} value={source} onChange={v => { setSource(v); if (submitted) runSearch(submitted, fileType, v); }} options={SOURCE_OPTIONS} />
           {searching_mode && <Button onClick={() => { setKeyword(''); setSubmitted(''); }}>Về xem theo tháng</Button>}
@@ -199,14 +227,15 @@ const RecordsPage: React.FC = () => {
             loading={searching}
             pagination={{ pageSize: 15 }}
             columns={fileColumns(true)}
-            dataSource={results}
-            locale={{ emptyText: 'Không tìm thấy file nào' }}
+            dataSource={visibleResults}
+            locale={{ emptyText: monthFilter ? `Không có file nào trong ${monthLabel(monthFilter)}` : 'Không tìm thấy file nào' }}
           />
         </Card>
       ) : (
         <Collapse
-          defaultActiveKey={months.length > 0 ? [months[0].month] : []}
-          items={months.map(m => {
+          key={monthFilter || 'all'}
+          defaultActiveKey={visibleMonths.length > 0 ? [visibleMonths[0].month] : []}
+          items={visibleMonths.map(m => {
             const totalFiles = m.tasks.reduce((s, t) => s + Number(t.file_count), 0);
             return {
               key: m.month,
@@ -245,9 +274,11 @@ const RecordsPage: React.FC = () => {
           })}
         />
       )}
-      {!searching_mode && !loading && months.length === 0 && (
+      {!searching_mode && !loading && visibleMonths.length === 0 && (
         <Card style={{ borderRadius: '8px', textAlign: 'center', color: '#999' }}>
-          Chưa có file nào — thêm file đính kèm ở tab Công việc để file tự hiện ở đây
+          {monthFilter
+            ? `${monthLabel(monthFilter)} chưa có file nào`
+            : 'Chưa có file nào — thêm file đính kèm ở tab Công việc để file tự hiện ở đây'}
         </Card>
       )}
 
