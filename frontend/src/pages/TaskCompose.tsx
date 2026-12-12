@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle, useMemo } from 'react';
-import { Button, Space, Card, Form, Input, InputNumber, Select, DatePicker, message, notification, Tag, Upload, Alert, Spin, Table, Modal, Checkbox } from 'antd';
-import { SendOutlined, SaveOutlined, ArrowLeftOutlined, InboxOutlined, LinkOutlined, FileTextOutlined, DeleteOutlined, SettingOutlined } from '@ant-design/icons';
+import { Button, Space, Card, Form, Input, InputNumber, Select, DatePicker, message, notification, Tag, Upload, Alert, Spin, Table, Modal, Checkbox, Tooltip } from 'antd';
+import { SendOutlined, SaveOutlined, ArrowLeftOutlined, InboxOutlined, LinkOutlined, FileTextOutlined, DeleteOutlined, SettingOutlined, SearchOutlined, PlusOutlined, CheckOutlined, DownOutlined, UpOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
 import dayjs from 'dayjs';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -125,7 +125,39 @@ interface StudentRow {
   LastName: string;
   ClassStudentID: string;
   ClassRoleID?: number;
+  Email?: string | null;
 }
+
+// Bỏ dấu tiếng Việt để tìm nhanh: "nguyen van a" khớp "Nguyễn Văn A"
+const noAccent = (s: string) =>
+  String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+
+// "Nhãn" người nhận trong ô tìm nhanh
+type QuickGroup = 'GV' | 'Lớp' | 'Ban lãnh đạo' | 'Sinh viên';
+
+interface QuickCandidate {
+  key: string;
+  label: string;
+  email: string;
+  group: QuickGroup;
+  kind?: 'cc';
+  meta: string;
+  /** chuỗi đã bỏ dấu để so khớp (tên + MSSV + lớp + email) */
+  hay: string;
+}
+
+const QUICK_GROUPS: QuickGroup[] = ['GV', 'Lớp', 'Ban lãnh đạo', 'Sinh viên'];
+const QUICK_GROUP_COLOR: Record<QuickGroup, string> = {
+  'GV': 'blue',
+  'Lớp': 'geekblue',
+  'Ban lãnh đạo': 'purple',
+  'Sinh viên': 'green',
+};
 
 const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref) => {
   const { taskId: taskIdProp, onSaved, onDone, onBack, onTitleChange: onTitleProp, onDirtyChange: onDirtyProp } = props;
@@ -273,11 +305,14 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   const [classes, setClasses] = useState<Array<{ class_code: string; class_name: string; teacher_id: number | null; teacher_name: string | null; email?: string | null }>>([]);
   const [teachers, setTeachers] = useState<Array<{ id: number; full_name: string; email: string | null }>>([]);
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  // Ô thêm nhanh người nhận: lọc theo nhãn + tìm theo tên/MSSV/email/mã lớp
+  const [quickSearch, setQuickSearch] = useState('');
+  const [quickGroup, setQuickGroup] = useState<'all' | QuickGroup>('all');
+  const [manualOpen, setManualOpen] = useState(false);
 
   // Cụm Cc (ban lãnh đạo): trạng thái nút suy ra từ danh sách người nhận Cc thực tế
   const [ccList, setCcList] = useState<Array<{ id: number; name: string; email: string }>>([]);
   const ccSeeded = useRef(false);
-  const ccUserTouched = useRef(false);
 
   // Khối Phân công SV (Gói 4): state giữ theo MSSV, không mất khi đổi lớp xem
   const [allStudents, setAllStudents] = useState<StudentRow[]>([]);
@@ -306,16 +341,13 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   }, []);
 
   // Đổi task (mở sửa / soạn mới) → cho phép seed Cc lại.
-  // Trạng thái nút CC tự suy ra từ task_recipients nên không cần reset state.
   useEffect(() => {
     ccSeeded.current = false;
-    ccUserTouched.current = false;
   }, [editingId]);
 
   // Soạn mới: tự đưa cụm Cc vào 1 lần khi danh bạ đã tải (im lặng, không toast).
-  // Người dùng đã bấm tắt trước khi danh bạ tải xong thì không tự thêm lại.
   useEffect(() => {
-    if (editingId || ccList.length === 0 || ccSeeded.current || ccUserTouched.current) return;
+    if (editingId || ccList.length === 0 || ccSeeded.current) return;
     ccSeeded.current = true;
     setRecipDrafts(prev => {
       if (prev.some(r => r.kind === 'cc')) return prev;
@@ -383,8 +415,6 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
     })();
     return () => { isMounted = false; };
   }, [editingId, form, navigate, stableDone]);
-
-  const teacherById = (tid: number | null) => teachers.find(t => t.id === tid);
 
   // Ảnh lúc mở tab Sửa để so "có thay đổi gì không" (rule đóng tab mới)
   const initRecipsRef = useRef<string[]>([]);
@@ -467,12 +497,100 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   // Danh bạ đọc từ DB (GV ← teachers, Lớp ← classes.email); DB trống mới rớt về cứng
   const classesWithEmail = classes.filter(c => c.email);
   const usingFallback = teachers.length === 0 && classesWithEmail.length === 0;
-  const dirGv: Array<{ name: string; email: string }> = teachers.length > 0
-    ? teachers.filter(t => t.email).map(t => ({ name: t.full_name, email: t.email as string }))
-    : PRESET_GV;
-  const dirLop: Array<{ name: string; email: string }> = classesWithEmail.length > 0
-    ? classesWithEmail.map(c => ({ name: `Lớp ${c.class_code}`, email: c.email as string }))
-    : PRESET_LOP.map(email => ({ name: `Lớp ${email.split('@')[0].toUpperCase()}`, email }));
+  const dirGv = useMemo<Array<{ name: string; email: string }>>(
+    () => (teachers.length > 0
+      ? teachers.filter(t => t.email).map(t => ({ name: t.full_name, email: t.email as string }))
+      : PRESET_GV),
+    [teachers]
+  );
+  const dirLop = useMemo<Array<{ name: string; email: string }>>(
+    () => (classesWithEmail.length > 0
+      ? classesWithEmail.map(c => ({ name: `Lớp ${c.class_code}`, email: c.email as string }))
+      : PRESET_LOP.map(email => ({ name: `Lớp ${email.split('@')[0].toUpperCase()}`, email }))),
+    // classesWithEmail tính lại mỗi render nên phụ thuộc trực tiếp classes
+    [classes] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  // Gộp mọi nguồn thành danh sách phẳng để tra cứu nhanh (tính 1 lần, không theo từng lần gõ)
+  const quickCandidates = useMemo<QuickCandidate[]>(() => {
+    const out: QuickCandidate[] = [];
+    dirGv.forEach((g, i) => out.push({
+      key: `gv-${i}-${g.email}`,
+      label: g.name,
+      email: g.email,
+      group: 'GV',
+      meta: g.email,
+      hay: noAccent(`${g.name} ${g.email}`),
+    }));
+    dirLop.forEach((l, i) => out.push({
+      key: `lop-${i}-${l.email}`,
+      label: l.name,
+      email: l.email,
+      group: 'Lớp',
+      meta: l.email,
+      hay: noAccent(`${l.name} ${l.email}`),
+    }));
+    ccList.forEach(c => out.push({
+      key: `cc-${c.id}`,
+      label: c.name,
+      email: c.email,
+      group: 'Ban lãnh đạo',
+      kind: 'cc',
+      meta: `${c.email} · Cc`,
+      hay: noAccent(`${c.name} ${c.email} cc`),
+    }));
+    allStudents.forEach(s => {
+      const name = `${s.FirstName || ''} ${s.LastName || ''}`.trim();
+      // Mail SV luôn suy ra từ MSSV: <MSSV>@dlu.edu.vn (không phụ thuộc cột email trong hồ sơ)
+      const email = s.StudentID ? `${s.StudentID}@dlu.edu.vn` : '';
+      out.push({
+        key: `sv-${s.StudentID}`,
+        label: name || s.StudentID,
+        email,
+        group: 'Sinh viên',
+        meta: `${s.StudentID}${s.ClassStudentID ? ` · ${s.ClassStudentID}` : ''} · ${email}`,
+        hay: noAccent(`${name} ${s.StudentID} ${s.ClassStudentID || ''} ${email}`),
+      });
+    });
+    return out;
+  }, [dirGv, dirLop, ccList, allStudents]);
+
+  // Đếm theo nhãn để hiện trên chip lọc (chỉ đếm người có email dùng được)
+  const quickCounts = useMemo(() => {
+    const c: Record<QuickGroup, number> = { 'GV': 0, 'Lớp': 0, 'Ban lãnh đạo': 0, 'Sinh viên': 0 };
+    quickCandidates.forEach(x => { if (x.email.includes('@')) c[x.group] += 1; });
+    return c;
+  }, [quickCandidates]);
+
+  // Kết quả tra cứu: đang gõ thì tìm, chỉ chọn nhãn thì gợi ý nhóm đó
+  const quickResults = useMemo(() => {
+    const q = noAccent(quickSearch.trim());
+    const pool = quickGroup === 'all' ? quickCandidates : quickCandidates.filter(c => c.group === quickGroup);
+    if (!q) return pool.slice(0, 12);
+    return pool
+      .filter(c => c.hay.includes(q))
+      .sort((a, b) => a.hay.indexOf(q) - b.hay.indexOf(q))
+      .slice(0, 20);
+  }, [quickCandidates, quickGroup, quickSearch]);
+
+  const quickActive = quickSearch.trim() !== '' || quickGroup !== 'all';
+
+  const addQuickRecipient = (c: QuickCandidate) => {
+    if (!c.email.includes('@')) {
+      message.warning(`${c.label} chưa có email — bổ sung ở Quản lý đào tạo (SV) hoặc Danh bạ (GV/Lớp)`);
+      return;
+    }
+    if (recipDrafts.some(r => r.recipient_email.toLowerCase() === c.email.toLowerCase())) {
+      message.info('Người này đã có trong danh sách người nhận');
+      return;
+    }
+    setRecipDrafts(prev => [...prev, {
+      recipient_email: c.email,
+      recipient_name: c.label,
+      recipient_group: c.group,
+      kind: c.kind,
+    }]);
+  };
 
   // Thêm hàng loạt có Hoàn tác (snapshot trước khi thêm)
   const bulkAdd = (items: Recipient[], label: string) => {
@@ -493,24 +611,6 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
       duration: 6,
     });
   };
-
-  const addAllGvAndClasses = () => bulkAdd(
-    [
-      ...dirGv.map(g => ({ recipient_email: g.email, recipient_name: g.name, recipient_group: 'GV' })),
-      ...dirLop.map(l => ({ recipient_email: l.email, recipient_name: l.name, recipient_group: 'Lớp' })),
-    ],
-    `Tất cả GV + Lớp (${dirGv.length} GV, ${dirLop.length} lớp)`
-  );
-
-  const addGvOnly = () => bulkAdd(
-    dirGv.map(g => ({ recipient_email: g.email, recipient_name: g.name, recipient_group: 'GV' })),
-    `Giảng viên (${dirGv.length})`
-  );
-
-  const addLopOnly = () => bulkAdd(
-    dirLop.map(l => ({ recipient_email: l.email, recipient_name: l.name, recipient_group: 'Lớp' })),
-    `Lớp (${dirLop.length})`
-  );
 
   // Ghi danh bạ thẳng vào DB (popup Danh bạ gọi)
   const dirAddTeacher = async (name: string, email: string) => {
@@ -605,18 +705,6 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
       {r.recipient_name ? `${r.recipient_name} <${r.recipient_email}>` : r.recipient_email}
     </Tag>
   );
-
-  const addGvcnOfClass = (classCode: string) => {
-    const cls = classes.find(c => c.class_code === classCode);
-    if (!cls?.teacher_id) { message.warning(`Lớp ${classCode} chưa gán GVCN`); return; }
-    const t = teacherById(cls.teacher_id);
-    const tEmail = t?.email;
-    if (!t || !tEmail) { message.warning('GVCN chưa có email'); return; }
-    if (recipDrafts.some(r => r.recipient_email.toLowerCase() === tEmail.toLowerCase())) {
-      message.warning('Đã có trong danh sách'); return;
-    }
-    setRecipDrafts(prev => [...prev, { recipient_email: tEmail, recipient_name: `${t.full_name} (GVCN ${classCode})`, recipient_group: 'GVCN' }]);
-  };
 
   const escapeHtml = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -854,28 +942,8 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   };
   useImperativeHandle(ref, () => ({ autoSave }));
 
-  const toggleCc = (on: boolean) => {
-    ccUserTouched.current = true;
-    if (on) {
-      setRecipDrafts(prev => {
-        const existing = new Set(prev.map(r => r.recipient_email.toLowerCase()));
-        const adds = ccList
-          .filter(c => c.email && !existing.has(c.email.toLowerCase()))
-          .map(c => ({ recipient_email: c.email, recipient_name: c.name, recipient_group: 'Ban lãnh đạo', kind: 'cc' }));
-        return [...prev, ...adds];
-      });
-      if (ccList.length > 0) message.success(`Đã thêm cụm Cc (${ccList.length} người)`);
-      else message.warning('Danh bạ Cc đang trống — thêm trong popup Danh bạ');
-    } else {
-      setRecipDrafts(prev => prev.filter(r => r.kind !== 'cc'));
-      message.info('Đã gỡ cụm Cc khỏi người nhận');
-    }
-  };
-
   // Chia tags người nhận: cụm To (Giảng viên / Lớp / Khác) + cụm Cc
   const ccDrafts = recipDrafts.filter(r => r.kind === 'cc');
-  // Nút CC bật/tắt theo đúng dữ liệu đã lưu: có dòng kind='cc' = bật
-  const ccOn = ccDrafts.length > 0;
   // Thu gọn khối To: mỗi khối hiện 3 tags đầu + "+N nữa"; 1 nút bung tất cả. Cc giữ nguyên.
   const COLLAPSED_N = 3;
   const [recipExpanded, setRecipExpanded] = useState(false);
@@ -893,7 +961,20 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   const toDrafts = recipDrafts.filter(r => r.kind !== 'cc');
   const gvDrafts = toDrafts.filter(r => r.recipient_group === 'GV');
   const lopDrafts = toDrafts.filter(r => r.recipient_group === 'Lớp');
-  const otherDrafts = toDrafts.filter(r => r.recipient_group !== 'GV' && r.recipient_group !== 'Lớp');
+  const svDrafts = toDrafts.filter(r => r.recipient_group === 'Sinh viên');
+  const otherDrafts = toDrafts.filter(
+    r => r.recipient_group !== 'GV' && r.recipient_group !== 'Lớp' && r.recipient_group !== 'Sinh viên'
+  );
+
+  // Một nhóm người nhận đã chọn (ẩn nếu rỗng)
+  const recipSection = (label: string, list: Recipient[], color?: string) => (
+    list.length === 0 ? null : (
+      <div key={label} style={{ marginBottom: 6 }}>
+        <div style={{ fontSize: 12, color: color || '#666', marginBottom: 2 }}>{label} ({list.length})</div>
+        <div>{renderTags(list)}</div>
+      </div>
+    )
+  );
 
   // Cụm nút hành động: render ở header trên + cột trái sticky (cùng hàm, cùng state)
   const actionButtons = (
@@ -1006,65 +1087,129 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
               </Form.Item>
             </Card>
 
-            <Card size="small" className="tc-card" title="Người nhận">
-              <Space style={{ marginBottom: 8 }} wrap>
-                <Button size="small" onClick={addAllGvAndClasses}>+ Tất cả GV + Lớp</Button>
-                <Button size="small" onClick={addGvOnly}>+ GV</Button>
-                <Button size="small" onClick={addLopOnly}>+ Lớp</Button>
-                <Button size="small" type={ccOn ? 'primary' : 'default'} onClick={() => toggleCc(!ccOn)}>
-                  {ccOn ? '✓ CC' : 'CC'}
+            <Card
+              size="small"
+              className="tc-card"
+              title={<span>Người nhận {recipDrafts.length > 0 && <Tag color="green" style={{ marginLeft: 6 }}>{recipDrafts.length}</Tag>}</span>}
+              extra={recipDrafts.length > 0 && (
+                <Button size="small" type="text" danger onClick={() => { setRecipDrafts([]); message.info('Đã xóa hết người nhận (kể cả Cc)'); }}>
+                  Xóa hết
                 </Button>
-                <Button size="small" onClick={() => setDirectoryOpen(true)}>Danh bạ</Button>
-                <Select
-                  size="small"
-                  style={{ width: 260 }}
-                  placeholder="Thêm GVCN của lớp..."
-                  options={classes.map(c => ({ value: c.class_code, label: `${c.class_code}${c.teacher_name ? ` — ${c.teacher_name}` : ' (chưa gán GVCN)'}` }))}
-                  onChange={(v: string) => addGvcnOfClass(v)}
-                  value={undefined}
+              )}
+            >
+              {/* Thêm nhanh: lọc theo nhãn hoặc gõ tên / MSSV / email / mã lớp */}
+              <div style={{ background: 'var(--surface-alt)', border: '1px solid var(--surface-border)', borderRadius: 8, padding: 10, marginBottom: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <span style={{ fontSize: 12, color: '#666', marginRight: 2 }}>Nhãn:</span>
+                  <Tag.CheckableTag checked={quickGroup === 'all'} onChange={() => setQuickGroup('all')}>
+                    Tất cả
+                  </Tag.CheckableTag>
+                  {QUICK_GROUPS.map(g => (
+                    <Tag.CheckableTag
+                      key={g}
+                      checked={quickGroup === g}
+                      onChange={() => setQuickGroup(quickGroup === g ? 'all' : g)}
+                    >
+                      {g} ({quickCounts[g]})
+                    </Tag.CheckableTag>
+                  ))}
+                </div>
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined style={{ color: '#999' }} />}
+                  placeholder="Tìm nhanh: tên / MSSV / email / mã lớp..."
+                  value={quickSearch}
+                  onChange={e => setQuickSearch(e.target.value)}
                 />
-                {recipDrafts.length > 0 && (
-                  <Button size="small" danger onClick={() => { setRecipDrafts([]); message.info('Đã xóa hết người nhận (kể cả Cc)'); }}>
-                    Xóa hết
-                  </Button>
+                {quickActive ? (
+                  <div style={{ marginTop: 8, maxHeight: 240, overflowY: 'auto', background: 'var(--surface-card)', border: '1px solid var(--surface-border)', borderRadius: 8 }}>
+                    {quickResults.length === 0 ? (
+                      <div style={{ padding: '10px 12px', color: '#999', fontSize: 13 }}>
+                        Không tìm thấy ai khớp “{quickSearch.trim()}”
+                      </div>
+                    ) : quickResults.map(c => {
+                      const added = recipDrafts.some(r => r.recipient_email.toLowerCase() === c.email.toLowerCase());
+                      const noEmail = !c.email.includes('@');
+                      return (
+                        <div
+                          key={c.key}
+                          onClick={() => { if (!added && !noEmail) addQuickRecipient(c); }}
+                          style={{
+                            display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px',
+                            borderBottom: '1px solid var(--surface-border)',
+                            cursor: added || noEmail ? 'default' : 'pointer',
+                            opacity: noEmail ? 0.6 : 1,
+                          }}
+                          onMouseEnter={e => { if (!added && !noEmail) e.currentTarget.style.background = '#f6ffed'; }}
+                          onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</div>
+                            <div style={{ fontSize: 12, color: '#888', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.meta}</div>
+                          </div>
+                          <Tag color={QUICK_GROUP_COLOR[c.group]} style={{ margin: 0 }}>{c.group}</Tag>
+                          {noEmail
+                            ? <Tooltip title="Chưa có email nên chưa gửi được — bổ sung ở Hồ sơ SV sẽ thêm được"><Tag style={{ margin: 0 }}>Thiếu email</Tag></Tooltip>
+                            : added
+                              ? <Tag color="green" icon={<CheckOutlined />} style={{ margin: 0 }}>Đã thêm</Tag>
+                              : <Button size="small" type="link" icon={<PlusOutlined />}>Thêm</Button>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 6, fontSize: 12, color: '#999' }}>
+                    Gõ tên / MSSV / email / mã lớp để thêm từng người, hoặc chọn nhãn để xem nhanh cả nhóm.
+                  </div>
                 )}
-              </Space>
-              <Space.Compact style={{ width: '100%', marginBottom: 8 }}>
-                <Input placeholder="Email người nhận" value={recipEmail} onChange={e => setRecipEmail(e.target.value)} />
-                <Input placeholder="Tên (tùy chọn)" value={recipName} onChange={e => setRecipName(e.target.value)} />
-                <Button type="dashed" onClick={addDraftRecipient}>Thêm</Button>
-              </Space.Compact>
-              {/* 4 khối chỉ hiện khi có người; khối To gọn 3 tags đầu, 1 nút bung tất cả */}
-              {recipDrafts.length > COLLAPSED_N && (
-                <Button type="link" size="small" style={{ padding: 0, marginBottom: 4 }} onClick={() => setRecipExpanded(v => !v)}>
-                  {recipExpanded ? 'Thu gọn' : `Mở rộng tất cả (${recipDrafts.length})`}
+              </div>
+
+              {/* Tiện ích: quản lý danh bạ + nhập email tay */}
+              <Space size={12} wrap style={{ marginBottom: 8 }}>
+                <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setDirectoryOpen(true)}>
+                  Danh bạ
                 </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: 0 }}
+                  icon={manualOpen ? <UpOutlined /> : <DownOutlined />}
+                  onClick={() => setManualOpen(v => !v)}
+                >
+                  {manualOpen ? 'Ẩn nhập email thủ công' : 'Nhập email thủ công'}
+                </Button>
+              </Space>
+              {manualOpen && (
+                <Space.Compact style={{ width: '100%', marginTop: 6, marginBottom: 8 }}>
+                  <Input placeholder="Email người nhận" value={recipEmail} onChange={e => setRecipEmail(e.target.value)} />
+                  <Input placeholder="Tên (tùy chọn)" value={recipName} onChange={e => setRecipName(e.target.value)} />
+                  <Button type="dashed" onClick={addDraftRecipient}>Thêm</Button>
+                </Space.Compact>
               )}
-              {gvDrafts.length > 0 && (
-                <>
-                  <div style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>Giảng viên ({gvDrafts.length})</div>
-                  <div style={{ marginBottom: 8 }}>{renderTags(gvDrafts)}</div>
-                </>
-              )}
-              {lopDrafts.length > 0 && (
-                <>
-                  <div style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>Lớp ({lopDrafts.length})</div>
-                  <div style={{ marginBottom: 8 }}>{renderTags(lopDrafts)}</div>
-                </>
-              )}
-              {otherDrafts.length > 0 && (
-                <>
-                  <div style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>Khác ({otherDrafts.length})</div>
-                  <div style={{ marginBottom: 4 }}>{renderTags(otherDrafts)}</div>
-                </>
-              )}
-              {ccDrafts.length > 0 && (
-                <>
-                  <div style={{ fontSize: 12, color: '#722ed1', marginBottom: 4 }}>Cc — Ban lãnh đạo ({ccDrafts.length})</div>
-                  <div style={{ marginBottom: 4 }}>{ccDrafts.map(recipTag)}</div>
-                </>
-              )}
-              {recipDrafts.length === 0 && <span style={{ color: '#999', fontSize: 12 }}>Chưa có người nhận — bấm nút preset hoặc nhập tay để thêm</span>}
+
+              {/* Người nhận hiện tại: To chia theo nhãn, Cc riêng */}
+              <div style={{ borderTop: '1px dashed var(--surface-border)', paddingTop: 10, marginTop: 8 }}>
+                {recipDrafts.length === 0 ? (
+                  <span style={{ color: '#999', fontSize: 12 }}>Chưa có người nhận — dùng ô tìm nhanh ở trên hoặc thêm cả nhóm.</span>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>Đã chọn</span>
+                      <span style={{ fontSize: 12, color: '#888' }}>{toDrafts.length} To · {ccDrafts.length} Cc</span>
+                      {recipDrafts.length > COLLAPSED_N && (
+                        <Button type="link" size="small" style={{ padding: 0, marginLeft: 'auto' }} onClick={() => setRecipExpanded(v => !v)}>
+                          {recipExpanded ? 'Thu gọn' : `Mở rộng (${recipDrafts.length})`}
+                        </Button>
+                      )}
+                    </div>
+                    {recipSection('Giảng viên', gvDrafts)}
+                    {recipSection('Lớp', lopDrafts)}
+                    {recipSection('Sinh viên', svDrafts)}
+                    {recipSection('Khác', otherDrafts)}
+                    {recipSection('Cc — Ban lãnh đạo', ccDrafts, '#722ed1')}
+                  </>
+                )}
+              </div>
 
               {taskTypeWatch === 'ChienDichPhanCong' && (
                 <Alert
