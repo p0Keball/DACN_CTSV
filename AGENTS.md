@@ -41,7 +41,9 @@ Root `package-lock.json` is empty — always run inside `backend/` or `frontend/
 - Auth: **mọi `/api/*` đều cần Bearer token**, chỉ `POST /api/auth/login` mở (`server.js` middleware đầu file). CORS giới hạn theo `CORS_ORIGIN` (mặc định `http://localhost:5173,http://127.0.0.1:5173`); login rate-limit `LOGIN_MAX_ATTEMPTS` (mặc định 8 lần sai/15 phút theo IP + tài khoản). `/uploads` vẫn public vì link file nằm trong nội dung email — đừng đổi sang bắt token nếu chưa có cơ chế signed URL.
 - Frontend: AntD primary color `#237804` set in `App.tsx` `ConfigProvider`; keep. Excel export lives in `utils/exportExcel.ts` (uses `xlsx` from SheetJS CDN URL, not npm registry — don't "fix" the dependency). Đổi trạng thái điểm danh SV ngay trong Drawer công việc tab "3. Phân công" (`Select`, gọi `PATCH /api/participants/:id`) — số liệu này nuôi báo cáo rèn luyện.
 
-Đọc .env.example để biết cấu hình, không đọc .env
+- **Quy tắc bắt buộc:**
+  - Không đọc file `.env` (chỉ đọc `.env.example` để biết cấu hình).
+  - Không tự ý gửi email thật (chỉ kiểm thử với `MAIL_DRY_RUN=true` hoặc unit test `npm test`; không gọi endpoint gửi mail hay kích hoạt nhắc hạn thật khi chưa được người dùng yêu cầu).
 
 # Trợ lý Công tác sinh viên — AGENTS.md
 

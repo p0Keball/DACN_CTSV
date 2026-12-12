@@ -11,6 +11,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 const pdfParse = require('pdf-parse');
 const mammoth = require('mammoth');
 const XLSX = require('xlsx');
+const crypto = require('crypto');
 
 const app = express();
 
@@ -47,11 +48,23 @@ const requireRole = (...roles) => (req, res, next) => {
   }
   next();
 };
+const isValidCronSecret = (headerVal) => {
+  const expected = String(process.env.CRON_SECRET || '');
+  const received = String(Array.isArray(headerVal) ? headerVal[0] : (headerVal || ''));
+  if (!expected || !received) return false;
+  const bufA = Buffer.from(received, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
 const ALLOWED_ROLES = ['admin', 'staff'];
 app.use('/api', (req, res, next) => {
   // Bỏ "/" cuối (vd "/api/auth/login/") để không rơi nhầm vào requireAuth → 401.
   const pathName = req.path.replace(/\/+$/, '') || '/';
   if (req.method === 'POST' && pathName === '/auth/login') return next();
+  if (req.method === 'POST' && pathName === '/reminders/run' && isValidCronSecret(req.headers['x-cron-secret'])) {
+    return next();
+  }
   return requireAuth(req, res, next);
 });
 
@@ -333,7 +346,6 @@ const upload = multer({
 // Mở public thư mục uploads để Frontend có thể click vào xem/tải file
 app.use('/uploads', express.static(uploadDir));
 
-const crypto = require('crypto');
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 // MIME của .xlsx/.docx/.pptx dài 65–73 ký tự. Cột file_type cũ là VARCHAR(50) nên
 // chèn thẳng sẽ lỗi "value too long" (từng làm mất 2 file .xlsx khi tạo từ eOffice).

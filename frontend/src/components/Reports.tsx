@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Card, Select, DatePicker, Table, Button, message, Row, Col, Empty } from 'antd';
+import { Card, Select, Table, Button, message, Row, Col, Empty } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid,
@@ -7,8 +7,6 @@ import {
 import dayjs from 'dayjs';
 import { getTaskReport } from '../services/api';
 import { exportToExcel } from '../utils/exportExcel';
-
-const { RangePicker } = DatePicker;
 
 interface TaskRow {
   period: string;
@@ -19,14 +17,10 @@ interface TaskRow {
   high_priority?: string;
 }
 
-const GROUP_OPTIONS = [
+const REPORT_FILTER_OPTIONS = [
   { value: 'month', label: 'Theo tháng' },
   { value: 'quarter', label: 'Theo quý' },
   { value: 'year', label: 'Theo năm' },
-];
-
-const SEMESTER_OPTIONS = [
-  { value: '', label: 'Tất cả học kỳ' },
   { value: 'HK1', label: 'Học kỳ I' },
   { value: 'HK2', label: 'Học kỳ II' },
 ];
@@ -61,30 +55,25 @@ const summaryCardStyle: React.CSSProperties = {
 };
 
 const Reports: React.FC = () => {
-  const [group, setGroup] = useState('month');
-  const [semester, setSemester] = useState<string>('');
-  const [range, setRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>([dayjs().subtract(6, 'month'), dayjs()]);
+  const [filter, setFilter] = useState<string>('month');
   const [taskRows, setTaskRows] = useState<TaskRow[]>([]);
   const [taskLoading, setTaskLoading] = useState(true);
+
+  const isSemester = filter === 'HK1' || filter === 'HK2';
+  const group = isSemester ? 'month' : filter;
+  const semester = isSemester ? filter : '';
 
   useEffect(() => {
     getTaskReport({
       group,
-      from: range?.[0]?.format('YYYY-MM-DD'),
-      to: range?.[1]?.format('YYYY-MM-DD'),
       ...(semester ? { semester } : {}),
     })
       .then(res => { if (res.success) setTaskRows(res.data); })
       .catch(() => { message.error('Không tải được báo cáo công việc'); })
       .finally(() => { setTaskLoading(false); });
-  }, [group, range, semester]);
+  }, [group, semester]);
 
-  const handleGroupChange = (v: string) => { setTaskLoading(true); setGroup(v); };
-  const handleSemesterChange = (v: string) => { setTaskLoading(true); setSemester(v); };
-  const handleRangeChange = (v: [dayjs.Dayjs, dayjs.Dayjs] | null) => {
-    setTaskLoading(true);
-    setRange(v);
-  };
+  const handleFilterChange = (v: string) => { setTaskLoading(true); setFilter(v); };
 
   // Tóm tắt công việc từ các kỳ đang hiển thị
   const taskSummary = useMemo(() => {
@@ -107,28 +96,14 @@ const Reports: React.FC = () => {
   );
 
   const semesterLabel = semester === 'HK1' ? 'Học kỳ I' : semester === 'HK2' ? 'Học kỳ II' : '';
-  const rangeLabel = range
-    ? `${range[0].format('DD/MM/YYYY')} – ${range[1].format('DD/MM/YYYY')}`
-    : 'toàn bộ thời gian';
-  const reportSubtitle = [semesterLabel, rangeLabel].filter(Boolean).join(' • ');
+  const reportSubtitle = REPORT_FILTER_OPTIONS.find(o => o.value === filter)?.label || 'Theo tháng';
 
   return (
     <div style={{ marginTop: '24px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
       <Card style={{ borderRadius: '12px', background: 'var(--surface-alt)' }} styles={{ body: { padding: '16px' } }}>
         <Row gutter={[12, 12]} align="middle">
           <Col>
-            <Select style={{ width: 140 }} value={group} onChange={handleGroupChange} options={GROUP_OPTIONS} />
-          </Col>
-          <Col>
-            <Select
-              style={{ width: 155 }}
-              value={semester}
-              onChange={handleSemesterChange}
-              options={SEMESTER_OPTIONS}
-            />
-          </Col>
-          <Col>
-            <RangePicker value={range} onChange={(v) => handleRangeChange(v as [dayjs.Dayjs, dayjs.Dayjs] | null)} format="DD/MM/YYYY" allowClear />
+            <Select style={{ width: 170 }} value={filter} onChange={handleFilterChange} options={REPORT_FILTER_OPTIONS} />
           </Col>
           <Col>
             <span style={{ color: '#8c8c8c', fontSize: 13 }}>Áp dụng cho báo cáo công việc theo kỳ</span>
@@ -162,7 +137,7 @@ const Reports: React.FC = () => {
                 draft: 'Nháp',
                 high_priority: 'Ưu tiên cao',
               },
-              `bao-cao-cong-viec-${group}${semester ? `-${semester.toLowerCase()}` : ''}`
+              `bao-cao-cong-viec-${filter.toLowerCase()}`
             )}
           >
             Xuất Excel
@@ -194,7 +169,7 @@ const Reports: React.FC = () => {
 
         <div style={{ marginBottom: 24 }}>
           {chartData.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có dữ liệu để vẽ biểu đồ trong khoảng thời gian này" />
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Không có dữ liệu để vẽ biểu đồ trong kỳ đã chọn" />
           ) : (
             <ResponsiveContainer width="100%" height={280}>
               <BarChart data={chartData} barSize={28}>
@@ -225,7 +200,7 @@ const Reports: React.FC = () => {
             { title: 'Ưu tiên cao', dataIndex: 'high_priority', render: (v?: string) => v ?? 0 },
           ]}
           dataSource={taskRows}
-          locale={{ emptyText: 'Không có công việc trong khoảng thời gian này' }}
+          locale={{ emptyText: 'Không có công việc trong kỳ đã chọn' }}
         />
       </Card>
     </div>
