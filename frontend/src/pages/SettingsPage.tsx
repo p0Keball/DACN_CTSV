@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Card, Tabs, Form, Input, Button, Table, Tag, Space, Modal, Select,
   Popconfirm, Typography, Alert, message,
 } from 'antd';
 import {
   LockOutlined, UserAddOutlined, EditOutlined, DeleteOutlined,
-  SafetyOutlined, TeamOutlined, MailOutlined,
+  SafetyOutlined, TeamOutlined, MailOutlined, CalendarOutlined,
+  SyncOutlined, LinkOutlined, DisconnectOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   changePassword, getMe, getMySmtp, saveMySmtp, testMySmtp,
+  getGoogleCalendarStatus, getGoogleCalendarAuthUrl, syncGoogleCalendarAll, disconnectGoogleCalendar,
   getUsers, addUser, updateUser, deleteUser,
 } from '../services/api';
 
@@ -30,10 +33,31 @@ const ROLE_OPTIONS = [
 const roleLabel = (role?: string) => (role === 'admin' ? 'Quản trị viên' : 'Trợ lý CTSV');
 
 const SettingsPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') || 'smtp';
   const [me, setMe] = useState<{ id?: number; username: string; role: string }>({
     username: localStorage.getItem('ctsv_user') || 'admin',
     role: localStorage.getItem('ctsv_role') || 'admin',
   });
+
+  // Tab Google Calendar (OAuth 2.0)
+  const [gcalInfo, setGcalInfo] = useState<{
+    configured: boolean;
+    connected: boolean;
+    google_email: string;
+    connected_at: string | null;
+    synced_count: number;
+    redirect_uri: string;
+  }>({
+    configured: false,
+    connected: false,
+    google_email: '',
+    connected_at: null,
+    synced_count: 0,
+    redirect_uri: '',
+  });
+  const [gcalLoading, setGcalLoading] = useState(false);
+  const [gcalSyncing, setGcalSyncing] = useState(false);
 
   // Tab 1: Email gửi cá nhân (SMTP)
   const [smtpForm] = Form.useForm();
@@ -60,6 +84,15 @@ const SettingsPage: React.FC = () => {
 
   const isAdmin = me.role === 'admin';
 
+  const loadGcalStatus = useCallback(async () => {
+    try {
+      const res = await getGoogleCalendarStatus();
+      if (res.success && res.data) setGcalInfo(res.data);
+    } catch {
+      // bỏ qua
+    }
+  }, []);
+
   useEffect(() => {
     getMe()
       .then((res) => {
@@ -82,7 +115,79 @@ const SettingsPage: React.FC = () => {
         }
       })
       .catch(() => undefined);
+    getGoogleCalendarStatus()
+      .then((res) => {
+        if (res.success && res.data) setGcalInfo(res.data);
+      })
+      .catch(() => undefined);
   }, [smtpForm]);
+
+  useEffect(() => {
+    const gcalStatus = searchParams.get('gcal');
+    if (gcalStatus === 'connected') {
+      message.success('Đã kết nối Google Calendar thành công!');
+      getGoogleCalendarStatus()
+        .then((res) => {
+          if (res.success && res.data) setGcalInfo(res.data);
+        })
+        .catch(() => undefined);
+      setSearchParams({ tab: 'calendar' }, { replace: true });
+    } else if (gcalStatus === 'error') {
+      const errMsg = searchParams.get('msg') || 'Kết nối Google Calendar thất bại';
+      message.error(errMsg, 6);
+      setSearchParams({ tab: 'calendar' }, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const handleConnectGcal = async () => {
+    setGcalLoading(true);
+    try {
+      const res = await getGoogleCalendarAuthUrl();
+      if (res.success && res.data?.url) {
+        window.location.href = res.data.url;
+      } else {
+        message.error(res.message || 'Không lấy được liên kết đăng nhập Google');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Chưa cấu hình Google OAuth ở backend');
+    } finally {
+      setGcalLoading(false);
+    }
+  };
+
+  const handleSyncAllGcal = async () => {
+    setGcalSyncing(true);
+    try {
+      const res = await syncGoogleCalendarAll();
+      if (res.success) {
+        message.success(res.message || 'Đã đồng bộ công việc lên Google Calendar');
+        loadGcalStatus();
+      } else {
+        message.error(res.message || 'Đồng bộ thất bại');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Không đồng bộ được với Google Calendar');
+    } finally {
+      setGcalSyncing(false);
+    }
+  };
+
+  const handleDisconnectGcal = async () => {
+    setGcalLoading(true);
+    try {
+      const res = await disconnectGoogleCalendar();
+      if (res.success) {
+        message.success(res.message || 'Đã ngắt kết nối Google Calendar');
+        loadGcalStatus();
+      }
+    } catch {
+      message.error('Không ngắt được kết nối Google Calendar');
+    } finally {
+      setGcalLoading(false);
+    }
+  };
 
   const handleSaveSmtp = async (values: { smtp_user?: string; smtp_pass?: string; smtp_from?: string }) => {
     setSmtpSaving(true);
@@ -339,6 +444,102 @@ const SettingsPage: React.FC = () => {
       ),
     },
     {
+      key: 'calendar',
+      label: <span><CalendarOutlined /> Google Calendar</span>,
+      children: (
+        <div style={{ maxWidth: 620 }}>
+          {!gcalInfo.configured ? (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="Backend chưa cấu hình Google OAuth 2.0"
+              description={
+                <div>
+                  <div>Để bật kết nối Google Calendar, cần điền <code>GOOGLE_CLIENT_ID</code> và <code>GOOGLE_CLIENT_SECRET</code> trong <code>backend/.env</code> (lấy miễn phí từ Google Cloud Console).</div>
+                  {gcalInfo.redirect_uri && (
+                    <div style={{ marginTop: 6 }}>
+                      Authorized Redirect URI cần khai báo: <code>{gcalInfo.redirect_uri}</code>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          ) : (
+            <Alert
+              type={gcalInfo.connected ? 'success' : 'info'}
+              showIcon
+              style={{ marginBottom: 16 }}
+              message={
+                gcalInfo.connected
+                  ? `Đã kết nối Google Calendar: ${gcalInfo.google_email || 'Tài khoản Google'}`
+                  : 'Chưa kết nối Google Calendar'
+              }
+              description={
+                gcalInfo.connected
+                  ? `Kết nối lúc ${gcalInfo.connected_at ? dayjs(gcalInfo.connected_at).format('DD/MM/YYYY HH:mm') : '—'} • Đang đồng bộ ${gcalInfo.synced_count} công việc. Mọi công việc "Đã gửi" có hạn chót sẽ tự động đẩy lên lịch điện thoại của bạn.`
+                  : 'Kết nối tài khoản Google để nhận thông báo đẩy (Push Notification) về hạn chót công việc trực tiếp trên điện thoại Android / iOS, kể cả khi tắt web.'
+              }
+            />
+          )}
+
+          <Space wrap style={{ marginBottom: 20 }}>
+            {!gcalInfo.connected ? (
+              <Button
+                type="primary"
+                icon={<LinkOutlined />}
+                loading={gcalLoading}
+                disabled={!gcalInfo.configured}
+                onClick={handleConnectGcal}
+              >
+                Kết nối Google Calendar
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="primary"
+                  icon={<SyncOutlined />}
+                  loading={gcalSyncing}
+                  onClick={handleSyncAllGcal}
+                >
+                  Đồng bộ công việc ngay
+                </Button>
+                <Button
+                  icon={<LinkOutlined />}
+                  loading={gcalLoading}
+                  onClick={handleConnectGcal}
+                >
+                  Đổi tài khoản Google
+                </Button>
+                <Popconfirm
+                  title="Ngắt kết nối Google Calendar? Các sự kiện đã tạo trên lịch của bạn vẫn được giữ nguyên."
+                  onConfirm={handleDisconnectGcal}
+                >
+                  <Button danger icon={<DisconnectOutlined />} loading={gcalLoading}>
+                    Ngắt kết nối
+                  </Button>
+                </Popconfirm>
+              </>
+            )}
+          </Space>
+
+          <Card size="small" title="Quy tắc đồng bộ & thông báo trên điện thoại">
+            <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
+              <li><strong>Chỉ đồng bộ:</strong> Công việc ở trạng thái <Tag color="blue">Đã gửi</Tag> có hạn chót (bỏ qua <strong>Nháp</strong> để tránh làm rác lịch).</li>
+              <li><strong>Tự động cập nhật:</strong> Sửa hạn chót/tiêu đề → cập nhật tức thì; đánh dấu <Tag color="green">Kết thúc</Tag> → đổi thành <code>[Đã xong]</code> & tắt chuông; xóa việc → tự xóa sự kiện trên lịch.</li>
+              <li><strong>Mốc nhắc & Màu sắc:</strong>
+                <ul style={{ marginTop: 4 }}>
+                  <li><Tag color="red">Ưu tiên Cao</Tag> — màu Đỏ, nhắc trước <strong>3 ngày</strong>, <strong>1 ngày</strong> và <strong>2 giờ</strong>.</li>
+                  <li><Tag color="green">Bình thường</Tag> — màu Xanh lá, nhắc theo số ngày nhắc hạn đã chọn + <strong>2 giờ</strong> trước hạn.</li>
+                  <li><Tag color="default">Ưu tiên Thấp</Tag> — màu Xám, nhắc trước <strong>1 ngày</strong>.</li>
+                </ul>
+              </li>
+            </ul>
+          </Card>
+        </div>
+      ),
+    },
+    {
       key: 'password',
       label: <span><LockOutlined /> Đổi mật khẩu</span>,
       children: (
@@ -494,7 +695,11 @@ const SettingsPage: React.FC = () => {
         Cài đặt & Tài khoản
       </Title>
       <Card style={{ borderRadius: 12 }}>
-        <Tabs items={tabItems} />
+        <Tabs
+          activeKey={activeTab}
+          onChange={(k) => setSearchParams({ tab: k }, { replace: true })}
+          items={tabItems}
+        />
       </Card>
 
       <Modal

@@ -1,10 +1,22 @@
 // Gửi mail SMTP (Gmail) + chế độ dry-run để test không chạm mail thật.
 // Hỗ trợ cấu hình SMTP riêng theo từng tài khoản (mã hóa AES-256-GCM trong DB),
 // nếu tài khoản chưa cài thì tự fallback về SMTP mặc định trong backend/.env.
+// Tối ưu SMTP: Connection Pool (pool: true, rateLimit), cache transporter theo tài khoản,
+// hàng đợi giới hạn đồng thời (MailQueue) và tự động retry khi gặp lỗi SMTP tạm thời (4xx/mạng).
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 
 const DRY_RUN = String(process.env.MAIL_DRY_RUN || '').toLowerCase() === 'true';
+
+const SMTP_MAX_CONNECTIONS = Math.max(1, Number(process.env.SMTP_MAX_CONNECTIONS || 2));
+const SMTP_MAX_MESSAGES = Math.max(1, Number(process.env.SMTP_MAX_MESSAGES || 50));
+const SMTP_RATE_DELTA = Math.max(100, Number(process.env.SMTP_RATE_DELTA || 1000));
+const SMTP_RATE_LIMIT = Math.max(1, Number(process.env.SMTP_RATE_LIMIT || 2));
+const SMTP_IDLE_TTL_MS = Math.max(60_000, Number(process.env.SMTP_IDLE_TTL_MS || 10 * 60 * 1000));
+
+const MAIL_QUEUE_CONCURRENCY = Math.max(1, Number(process.env.MAIL_QUEUE_CONCURRENCY || 2));
+const MAIL_RETRY_MAX = Math.max(0, Number(process.env.MAIL_RETRY_MAX || 3));
+const MAIL_RETRY_BASE_MS = Math.max(50, Number(process.env.MAIL_RETRY_BASE_MS || 1000));
 
 const encKey = () =>
   crypto.createHash('sha256')
@@ -35,35 +47,192 @@ function decryptSecret(payload) {
   }
 }
 
-let defaultTransporter = null;
-function getDefaultTransporter() {
-  if (defaultTransporter) return defaultTransporter;
-  defaultTransporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: Number(process.env.SMTP_PORT) === 465,
-    auth: {
-      user: process.env.SMTP_USER || '',
-      pass: process.env.SMTP_PASS || '',
-    },
-  });
-  return defaultTransporter;
-}
-
-function createCustomTransporter(cfg) {
-  const port = Number(cfg.port || process.env.SMTP_PORT || 587);
-  return nodemailer.createTransport({
-    host: cfg.host || process.env.SMTP_HOST || 'smtp.gmail.com',
+function buildTransportOptions(cfg, { pooled = true } = {}) {
+  const host = cfg?.host || process.env.SMTP_HOST || 'smtp.gmail.com';
+  const port = Number(cfg?.port || process.env.SMTP_PORT || 587);
+  const opts = {
+    host,
     port,
     secure: port === 465,
     auth: {
-      user: cfg.user,
-      pass: cfg.pass,
+      user: cfg?.user ?? process.env.SMTP_USER ?? '',
+      pass: cfg?.pass ?? process.env.SMTP_PASS ?? '',
     },
-  });
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 30_000,
+  };
+  if (pooled) {
+    opts.pool = true;
+    opts.maxConnections = SMTP_MAX_CONNECTIONS;
+    opts.maxMessages = SMTP_MAX_MESSAGES;
+    opts.rateDelta = SMTP_RATE_DELTA;
+    opts.rateLimit = SMTP_RATE_LIMIT;
+  }
+  return opts;
 }
 
-async function sendMail({ to, cc, subject, html, attachments, smtpConfig }) {  const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
+function credentialFingerprint(opts) {
+  return crypto
+    .createHash('sha256')
+    .update(`${opts.host}|${opts.port}|${opts.auth.user}|${opts.auth.pass}`)
+    .digest('hex');
+}
+
+// Cache pooled transporter theo khóa tài khoản (user:<id> hoặc default) để tái dùng kết nối TLS
+const transporterCache = new Map();
+
+function getPooledTransporter(cfg) {
+  const hasCustom = !!(cfg && cfg.user && cfg.pass);
+  const cacheKey = hasCustom
+    ? (cfg.userId ? `user:${cfg.userId}` : `custom:${cfg.user}`)
+    : 'default';
+  const opts = buildTransportOptions(hasCustom ? cfg : null, { pooled: true });
+  const fp = credentialFingerprint(opts);
+  const cached = transporterCache.get(cacheKey);
+  if (cached && cached.fingerprint === fp) {
+    cached.lastUsedAt = Date.now();
+    return cached.transporter;
+  }
+  if (cached) {
+    try { cached.transporter.close(); } catch { /* bỏ qua */ }
+    transporterCache.delete(cacheKey);
+  }
+  const transporter = nodemailer.createTransport(opts);
+  transporterCache.set(cacheKey, { transporter, fingerprint: fp, lastUsedAt: Date.now() });
+  return transporter;
+}
+
+function clearTransporterCache(userId) {
+  if (userId === undefined || userId === null) {
+    for (const entry of transporterCache.values()) {
+      try { entry.transporter.close(); } catch { /* bỏ qua */ }
+    }
+    transporterCache.clear();
+    return;
+  }
+  const key = typeof userId === 'string' && userId.includes(':') ? userId : `user:${userId}`;
+  const entry = transporterCache.get(key);
+  if (entry) {
+    try { entry.transporter.close(); } catch { /* bỏ qua */ }
+    transporterCache.delete(key);
+  }
+}
+
+// Dọn các transporter nhàn rỗi lâu để tránh giữ socket mở vô ích (.unref() để không treo process/test)
+const idleSweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of transporterCache.entries()) {
+    if (now - entry.lastUsedAt > SMTP_IDLE_TTL_MS) {
+      try { entry.transporter.close(); } catch { /* bỏ qua */ }
+      transporterCache.delete(key);
+    }
+  }
+}, Math.min(SMTP_IDLE_TTL_MS, 5 * 60 * 1000));
+if (typeof idleSweepTimer.unref === 'function') idleSweepTimer.unref();
+
+// Lỗi SMTP tạm thời (4xx như 421/450/451/452/454 hoặc rớt mạng) mới nên thử lại;
+// lỗi 5xx (535 sai mật khẩu, 550 sai địa chỉ) trả lỗi ngay không retry.
+function isTransientSmtpError(err) {
+  if (!err) return false;
+  const rc = Number(err.responseCode);
+  if (rc >= 400 && rc < 500) return true;
+  if (rc >= 500 && rc < 600) return false;
+  const code = String(err.code || '').toUpperCase();
+  if (['ECONNRESET', 'ETIMEDOUT', 'ESOCKET', 'EPIPE', 'EAI_AGAIN', 'ECONNECTION', 'ENETUNREACH'].includes(code)) {
+    return true;
+  }
+  const msg = String(err.message || '');
+  if (/\b4(21|50|51|52|54)\b/.test(msg)) return true;
+  return false;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Hàng đợi gửi mail nội bộ: giới hạn số tác vụ nạp file & gửi song song (tránh tràn RAM & rate-limit Gmail)
+function createMailQueue({
+  concurrency = MAIL_QUEUE_CONCURRENCY,
+  maxRetries = MAIL_RETRY_MAX,
+  retryBaseMs = MAIL_RETRY_BASE_MS,
+  minIntervalMs = 0,
+} = {}) {
+  const limit = Math.max(1, Number(concurrency) || 1);
+  const queue = [];
+  let running = 0;
+  let lastStartAt = 0;
+  let processed = 0;
+  let failed = 0;
+  let retried = 0;
+
+  const runJob = async (item) => {
+    running += 1;
+    try {
+      if (minIntervalMs > 0) {
+        const wait = minIntervalMs - (Date.now() - lastStartAt);
+        if (wait > 0) await sleep(wait);
+      }
+      lastStartAt = Date.now();
+
+      let attempt = 0;
+      while (true) {
+        try {
+          const val = await item.fn();
+          processed += 1;
+          item.resolve(val);
+          return;
+        } catch (err) {
+          const retriesAllowed = item.maxRetries ?? maxRetries;
+          if (attempt < retriesAllowed && isTransientSmtpError(err)) {
+            attempt += 1;
+            retried += 1;
+            const delay = retryBaseMs * (2 ** (attempt - 1));
+            await sleep(delay);
+            continue;
+          }
+          failed += 1;
+          item.reject(err);
+          return;
+        }
+      }
+    } finally {
+      running -= 1;
+      drain();
+    }
+  };
+
+  const drain = () => {
+    while (running < limit && queue.length > 0) {
+      const next = queue.shift();
+      runJob(next);
+    }
+  };
+
+  const enqueue = (fn, opts = {}) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject, maxRetries: opts.maxRetries });
+      drain();
+    });
+
+  const getStats = () => ({
+    concurrency: limit,
+    running,
+    queued: queue.length,
+    processed,
+    failed,
+    retried,
+  });
+
+  return { enqueue, getStats };
+}
+
+const mailQueue = createMailQueue({
+  concurrency: MAIL_QUEUE_CONCURRENCY,
+  maxRetries: MAIL_RETRY_MAX,
+  retryBaseMs: MAIL_RETRY_BASE_MS,
+});
+
+async function sendMailNow({ to, cc, subject, html, attachments, smtpConfig }) {
+  const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
   const from = hasCustom
     ? (smtpConfig.from ? `${smtpConfig.from} <${smtpConfig.user}>` : smtpConfig.user)
     : (process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@localhost');
@@ -77,7 +246,7 @@ async function sendMail({ to, cc, subject, html, attachments, smtpConfig }) {  c
     e.status = 500;
     throw e;
   }
-  const transporter = hasCustom ? createCustomTransporter(smtpConfig) : getDefaultTransporter();
+  const transporter = getPooledTransporter(hasCustom ? smtpConfig : null);
   const info = await transporter.sendMail({
     from,
     to,
@@ -89,6 +258,11 @@ async function sendMail({ to, cc, subject, html, attachments, smtpConfig }) {  c
   return { messageId: info.messageId, from };
 }
 
+// Mặc định sendMail đi qua mailQueue (kiểm soát concurrency + retry lỗi SMTP tạm thời)
+async function sendMail(payload) {
+  return mailQueue.enqueue(() => sendMailNow(payload));
+}
+
 // Kiểm tra đăng nhập SMTP (không gửi mail) — dùng cho nút "Gửi thử" ở trang Cài đặt.
 async function verifySmtp(smtpConfig) {
   const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
@@ -97,9 +271,13 @@ async function verifySmtp(smtpConfig) {
     e.status = 400;
     throw e;
   }
-  const transporter = hasCustom ? createCustomTransporter(smtpConfig) : getDefaultTransporter();
-  await transporter.verify();
-  return { user: hasCustom ? smtpConfig.user : process.env.SMTP_USER };
+  const transporter = nodemailer.createTransport(buildTransportOptions(hasCustom ? smtpConfig : null, { pooled: false }));
+  try {
+    await transporter.verify();
+    return { user: hasCustom ? smtpConfig.user : process.env.SMTP_USER };
+  } finally {
+    try { transporter.close(); } catch { /* bỏ qua */ }
+  }
 }
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -118,10 +296,17 @@ const overdueHtml = (task) => `
 
 module.exports = {
   sendMail,
+  sendMailNow,
   verifySmtp,
   reminderHtml,
   overdueHtml,
   DRY_RUN,
   encryptSecret,
   decryptSecret,
+  buildTransportOptions,
+  getPooledTransporter,
+  clearTransporterCache,
+  isTransientSmtpError,
+  createMailQueue,
+  mailQueue,
 };

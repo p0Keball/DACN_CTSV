@@ -251,3 +251,16 @@ VALUES
 -- Lưu ý: KHÔNG insert mẫu với trạng thái cũ ('Mới', 'Đang xử lý', 'Quá hạn'...) —
 -- migration đã thêm constraints CHECK chỉ nhận 'Nháp' / 'Đã gửi' / 'Kết thúc'.
 ```
+
+
+## Migration tích hợp Google Calendar (OAuth 2.0)
+
+```sql
+-- Chạy qua: cd backend && node scripts/migrate-google-calendar.js
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_email VARCHAR(150);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_refresh_token_enc TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_calendar_id VARCHAR(255) DEFAULT 'primary';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_connected_at TIMESTAMP;
+
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS google_event_id VARCHAR(255);
+```

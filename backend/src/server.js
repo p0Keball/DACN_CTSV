@@ -62,6 +62,7 @@ app.use('/api', (req, res, next) => {
   // Bỏ "/" cuối (vd "/api/auth/login/") để không rơi nhầm vào requireAuth → 401.
   const pathName = req.path.replace(/\/+$/, '') || '/';
   if (req.method === 'POST' && pathName === '/auth/login') return next();
+  if (req.method === 'GET' && pathName === '/google-calendar/callback') return next();
   if (req.method === 'POST' && pathName === '/reminders/run' && isValidCronSecret(req.headers['x-cron-secret'])) {
     return next();
   }
@@ -139,7 +140,7 @@ app.post('/api/auth/change-password', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-const { encryptSecret, decryptSecret } = require('./services/mail.service');
+const { encryptSecret, decryptSecret, clearTransporterCache } = require('./services/mail.service');
 
 // Lấy cấu hình SMTP cá nhân của 1 user (nếu đã cài), ngược lại trả null để dùng .env
 async function getUserSmtpConfig(userId) {
@@ -149,7 +150,7 @@ async function getUserSmtpConfig(userId) {
   if (!row || !row.smtp_user || !row.smtp_pass_enc) return null;
   const pass = decryptSecret(row.smtp_pass_enc);
   if (!pass) return null;
-  return { user: row.smtp_user, pass, from: row.smtp_from || '' };
+  return { userId, user: row.smtp_user, pass, from: row.smtp_from || '' };
 }
 
 // Cấu hình SMTP cá nhân của chính user đang đăng nhập (mọi tài khoản đều tự cài được)
@@ -180,6 +181,7 @@ app.put('/api/auth/smtp', async (req, res) => {
         'UPDATE users SET smtp_user = NULL, smtp_pass_enc = NULL, smtp_from = NULL WHERE id = $1',
         [req.user.id]
       );
+      clearTransporterCache(req.user.id);
       return res.json({ success: true, message: 'Đã xóa cấu hình SMTP cá nhân (dùng lại mặc định của hệ thống)' });
     }
     const cur = await pool.query('SELECT smtp_pass_enc FROM users WHERE id = $1', [req.user.id]);
@@ -192,6 +194,7 @@ app.put('/api/auth/smtp', async (req, res) => {
       'UPDATE users SET smtp_user = $1, smtp_pass_enc = $2, smtp_from = $3 WHERE id = $4',
       [smtpUser, nextEnc, smtpFrom || null, req.user.id]
     );
+    clearTransporterCache(req.user.id);
     res.json({ success: true, message: 'Đã lưu cấu hình email gửi cá nhân' });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -227,6 +230,139 @@ app.post('/api/auth/smtp/test', async (req, res) => {
     });
   } catch (err) {
     res.status(502).json({ success: false, message: err.message });
+  }
+});
+
+// === TÍCH HỢP GOOGLE CALENDAR (OAuth 2.0 — thông báo công việc trên điện thoại) ===
+const gcal = require('./services/googleCalendar.service');
+
+const syncCalendarSafe = (taskId, userId) => {
+  gcal.syncTaskToCalendar(pool, taskId, userId).catch((err) => {
+    console.error(`[gcal] đồng bộ task #${taskId} lỗi:`, err.response?.data?.error?.message || err.message);
+  });
+};
+
+app.get('/api/google-calendar/status', async (req, res) => {
+  try {
+    const cfg = gcal.getConfig();
+    let creds = null;
+    let syncedCount = 0;
+    try {
+      creds = await gcal.getUserCalendarCreds(pool, req.user.id);
+      const cnt = await pool.query(
+        `SELECT COUNT(*) AS n FROM tasks WHERE created_by = $1 AND google_event_id IS NOT NULL`,
+        [req.user.id]
+      );
+      syncedCount = Number(cnt.rows[0]?.n || 0);
+    } catch {
+      // Bảng chưa chạy migration google-calendar vẫn trả trạng thái an toàn
+    }
+    res.json({
+      success: true,
+      data: {
+        configured: cfg.configured,
+        connected: Boolean(creds),
+        google_email: creds?.email || '',
+        connected_at: creds?.connectedAt || null,
+        synced_count: syncedCount,
+        redirect_uri: cfg.redirectUri,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/google-calendar/auth-url', (req, res) => {
+  try {
+    const url = gcal.getAuthUrl(req.user.id);
+    res.json({ success: true, data: { url } });
+  } catch (err) {
+    res.status(err.status || 400).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/google-calendar/callback', async (req, res) => {
+  const { frontendUrl } = gcal.getConfig();
+  const redirectError = (msg) =>
+    res.redirect(`${frontendUrl}/cai-dat?tab=calendar&gcal=error&msg=${encodeURIComponent(msg)}`);
+
+  try {
+    if (req.query.error) {
+      return redirectError(`Google từ chối cấp quyền: ${req.query.error}`);
+    }
+    const code = String(req.query.code || '');
+    const state = gcal.verifySignedState(String(req.query.state || ''));
+    if (!code || !state?.userId) {
+      return redirectError('Phiên kết nối Google Calendar không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.');
+    }
+    const tokens = await gcal.exchangeCodeForTokens(code);
+    if (!tokens.refresh_token) {
+      // Nếu Google không trả refresh_token lần 2, kiểm tra xem user đã lưu sẵn chưa
+      const existing = await gcal.getUserCalendarCreds(pool, state.userId);
+      if (!existing?.refreshToken) {
+        return redirectError('Google chưa cấp refresh_token — hãy gỡ quyền ứng dụng trong Google Account rồi kết nối lại.');
+      }
+      const email = tokens.access_token ? await gcal.fetchGoogleEmail(tokens.access_token) : existing.email;
+      await gcal.saveUserCalendarTokens(pool, state.userId, { email, refreshToken: existing.refreshToken });
+    } else {
+      const email = tokens.access_token ? await gcal.fetchGoogleEmail(tokens.access_token) : '';
+      await gcal.saveUserCalendarTokens(pool, state.userId, { email, refreshToken: tokens.refresh_token });
+    }
+    return res.redirect(`${frontendUrl}/cai-dat?tab=calendar&gcal=connected`);
+  } catch (err) {
+    const msg = err.response?.data?.error_description || err.response?.data?.error || err.message || 'Lỗi kết nối Google Calendar';
+    return redirectError(String(msg));
+  }
+});
+
+app.post('/api/google-calendar/sync-all', async (req, res) => {
+  try {
+    const cfg = gcal.getConfig();
+    if (!cfg.configured) {
+      return res.status(400).json({ success: false, message: 'Chưa cấu hình GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET ở backend (.env)' });
+    }
+    const creds = await gcal.getUserCalendarCreds(pool, req.user.id);
+    if (!creds) {
+      return res.status(400).json({ success: false, message: 'Bạn chưa kết nối Google Calendar' });
+    }
+    await closeExpiredTasks();
+    const tasksRes = await pool.query(
+      `SELECT id FROM tasks
+       WHERE created_by = $1
+         AND deadline IS NOT NULL
+         AND (status = 'Đã gửi' OR (status = 'Kết thúc' AND google_event_id IS NOT NULL))
+       ORDER BY deadline ASC`,
+      [req.user.id]
+    );
+    let synced = 0;
+    let skipped = 0;
+    const errors = [];
+    for (const row of tasksRes.rows) {
+      try {
+        const r = await gcal.syncTaskToCalendar(pool, row.id, req.user.id);
+        if (r.synced) synced += 1;
+        else skipped += 1;
+      } catch (e) {
+        errors.push({ taskId: row.id, message: e.response?.data?.error?.message || e.message });
+      }
+    }
+    res.json({
+      success: true,
+      message: `Đã đồng bộ ${synced} công việc lên Google Calendar${errors.length ? ` (${errors.length} lỗi)` : ''}`,
+      data: { synced, skipped, errors },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/google-calendar/disconnect', async (req, res) => {
+  try {
+    await gcal.clearUserCalendarTokens(pool, req.user.id);
+    res.json({ success: true, message: 'Đã ngắt kết nối Google Calendar' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 
@@ -825,6 +961,7 @@ app.put('/api/tasks/:id', async (req, res) => {
       [title, content, deadline, priority, status, source, semester, task_type || null, ref_doc_number || null, ref_issue_date || null, remind_before_days ?? null, req.params.id, req.user.id]
     );
     if ((upd.rowCount ?? 0) === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
+    syncCalendarSafe(req.params.id, req.user.id);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -843,17 +980,24 @@ app.put('/api/tasks/:id/status', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Công việc đang ở trạng thái Nháp (chưa gửi), không thể đánh dấu Kết thúc' });
     }
     await pool.query('UPDATE tasks SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND created_by = $3', [status, req.params.id, req.user.id]);
+    syncCalendarSafe(req.params.id, req.user.id);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
 app.delete('/api/tasks/:id', async (req, res) => {
   try {
-    const own = await pool.query('SELECT id FROM tasks WHERE id = $1 AND created_by = $2', [req.params.id, req.user.id]);
+    const own = await pool.query('SELECT id, google_event_id FROM tasks WHERE id = $1 AND created_by = $2', [req.params.id, req.user.id]);
     if (own.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
+    const gEventId = own.rows[0].google_event_id;
     const atts = await pool.query('SELECT id, file_url FROM task_attachments WHERE task_id = $1', [req.params.id]);
     await pool.query('DELETE FROM tasks WHERE id=$1 AND created_by=$2', [req.params.id, req.user.id]);
     for (const a of atts.rows) await unlinkIfOrphan(a.file_url, a.id); // xóa file đĩa mồ côi theo
+    if (gEventId) {
+      gcal.deleteCalendarEvent(pool, req.user.id, gEventId).catch((e) => {
+        console.error(`[gcal] xóa event #${gEventId} lỗi:`, e.message);
+      });
+    }
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -1023,7 +1167,30 @@ app.get('/api/tasks/:taskId/history', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// === GỬI EMAIL SMTP (To/Cc tách theo kind) ===
+// Ghi hàng loạt lịch sử gửi/nhắc vào email_reminders bằng 1 câu SQL (UNNEST) thay vì lặp N lượt query
+async function bulkInsertEmailReminders(taskId, recipients, subject, bodyContent, sendType) {
+  if (!Array.isArray(recipients) || recipients.length === 0) return [];
+  const emails = recipients.map((r) => r.recipient_email);
+  const types = recipients.map((r) => r.recipient_group || 'GVCN');
+  const kinds = recipients.map((r) => r.kind || 'to');
+  const result = await pool.query(
+    `INSERT INTO email_reminders
+       (task_id, recipient_email, recipient_type, subject, body_content, send_type, kind, scheduled_at, sent_at, status)
+     SELECT $1, e, t, $2, $3, $4, k, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'Đã gửi'
+     FROM UNNEST($5::text[], $6::text[], $7::text[]) AS u(e, t, k)
+     RETURNING *`,
+    [taskId, subject, bodyContent || '', sendType, emails, types, kinds]
+  );
+  return result.rows;
+}
+
+// Xem trạng thái hàng đợi gửi mail (chỉ kiểm tra nội bộ, cần đăng nhập)
+app.get('/api/mail/queue-stats', (req, res) => {
+  const { mailQueue } = require('./services/mail.service');
+  res.json({ success: true, data: mailQueue.getStats() });
+});
+
+// === GỬI EMAIL SMTP (To/Cc tách theo kind, chạy qua MailQueue + SMTP Pool) ===
 app.post('/api/tasks/:taskId/send', async (req, res) => {
   try {
     const taskId = req.params.taskId;
@@ -1038,30 +1205,6 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     const toList = recipRes.rows.filter(r => (r.kind || 'to') !== 'cc').map(r => r.recipient_email);
     const ccList = recipRes.rows.filter(r => r.kind === 'cc').map(r => r.recipient_email);
 
-    // Đính kèm file của công việc (§3.1: file kèm theo email khi gửi):
-    // file local gửi kèm thật; link Drive/Docs chèn thành danh sách link cuối body
-    // (không đính kèm được); file mất trên đĩa thì bỏ qua + báo lại.
-    const attRes = await pool.query('SELECT * FROM task_attachments WHERE task_id = $1 ORDER BY id', [taskId]);
-    const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    const mailAttachments = [];
-    const linkItems = [];
-    const skippedFiles = [];
-    let attachBytes = 0;
-    for (const a of attRes.rows) {
-      const isStoredFile = isLocalUpload(a.file_url) || supaStorage.isStorageUrl(a.file_url);
-      if ((a.file_type || '') === 'link' || !isStoredFile) {
-        if (a.file_url) linkItems.push(`<li><a href="${escHtml(absoluteFileUrl(req, a.file_url))}">${escHtml(a.file_name || a.file_url)}</a></li>`);
-        continue;
-      }
-      const buf = await loadAttachmentBuffer(a);
-      if (buf) {
-        attachBytes += buf.length;
-        mailAttachments.push({ filename: a.file_name || storedNameOf(a.file_url) || 'attachment', content: buf });
-      } else {
-        skippedFiles.push(a.file_name || storedNameOf(a.file_url) || 'file');
-      }
-    }
-    
     // Chèn bảng phân công vào TRƯỚC đoạn kết (Kính mong/Kính nhờ/Trân trọng cảm ơn)
     // để bảng không nằm sau lời kết. Không tìm thấy mốc → nối cuối như cũ.
     const insertBeforeClosing = (html, block) => {
@@ -1089,93 +1232,132 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
       return html + block;
     };
 
-    let mailHtml = task.content || '';
+    const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const attRes = await pool.query('SELECT * FROM task_attachments WHERE task_id = $1 ORDER BY id', [taskId]);
+    const assignRows = includeAssignments
+      ? (await pool.query(
+          `SELECT ta.student_id, s.first_name, s.last_name,
+                  COALESCE(NULLIF(ta.class_code, ''), s.class_id) AS class_code
+           FROM task_assignments ta
+           LEFT JOIN students s ON s.student_id = ta.student_id
+           WHERE ta.task_id = $1
+           ORDER BY class_code, s.first_name, s.last_name, ta.student_id`,
+          [taskId]
+        )).rows
+      : [];
 
-    // Bảng phân công SV (checkbox "Kèm bảng phân công" — mặc định bật).
-    // ≤ 50 dòng: chỉ chèn bảng; > 50: chèn 50 dòng đầu + "… và N SV khác" + đính kèm Excel đầy đủ.
-    if (includeAssignments) {
-      const assignRes = await pool.query(
-        `SELECT ta.student_id, s.first_name, s.last_name,
-                COALESCE(NULLIF(ta.class_code, ''), s.class_id) AS class_code
-         FROM task_assignments ta
-         LEFT JOIN students s ON s.student_id = ta.student_id
-         WHERE ta.task_id = $1
-         ORDER BY class_code, s.first_name, s.last_name, ta.student_id`,
-        [taskId]
-      );
-      if (assignRes.rows.length > 0) {
-        const rows = assignRes.rows;
-        const CAP = 50;
-        const shown = rows.slice(0, CAP);
-        const hidden = rows.length - shown.length;
-        const fullName = (r) => `${r.first_name || ''} ${r.last_name || ''}`.trim();
-        const bodyRows = shown
-          .map(r => `<tr><td>${escHtml(r.student_id)}</td><td>${escHtml(fullName(r))}</td><td>${escHtml(r.class_code || '')}</td></tr>`)
-          .join('');
-        const tableHtml = `\n<p><strong>Các sinh viên được phân công (${rows.length}):</strong></p>
+    const smtpConfig = await getUserSmtpConfig(req.user.id);
+    const { mailQueue, sendMailNow } = require('./services/mail.service');
+
+    // Đưa bước nạp buffer file + dựng Excel + gửi SMTP vào MailQueue để tại 1 thời điểm
+    // chỉ có tối đa MAIL_QUEUE_CONCURRENCY (mặc định 2) yêu cầu giữ file trong RAM.
+    let sendSummary;
+    try {
+      sendSummary = await mailQueue.enqueue(async () => {
+        const MAX_ATTACH = 25 * 1024 * 1024; // Gmail chặn email > 25MB (tính cả file Excel phân công)
+        const mailAttachments = [];
+        const linkItems = [];
+        const skippedFiles = [];
+        const overflowLinks = [];
+        let attachBytes = 0;
+        let mailHtml = task.content || '';
+
+        // Bảng phân công SV (checkbox "Kèm bảng phân công" — mặc định bật).
+        // ≤ 50 dòng: chỉ chèn bảng; > 50: chèn 50 dòng đầu + "… và N SV khác" + đính kèm Excel đầy đủ.
+        if (assignRows.length > 0) {
+          const CAP = 50;
+          const shown = assignRows.slice(0, CAP);
+          const hidden = assignRows.length - shown.length;
+          const fullName = (r) => `${r.first_name || ''} ${r.last_name || ''}`.trim();
+          const bodyRows = shown
+            .map(r => `<tr><td>${escHtml(r.student_id)}</td><td>${escHtml(fullName(r))}</td><td>${escHtml(r.class_code || '')}</td></tr>`)
+            .join('');
+          const tableHtml = `\n<p><strong>Các sinh viên được phân công (${assignRows.length}):</strong></p>
 <table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;font-size:13px;min-width:360px">
 <thead><tr style="background:#f0f0f0"><th align="left">MSSV</th><th align="left">Họ tên</th><th align="left">Lớp</th></tr></thead>
 <tbody>${bodyRows}</tbody>
 </table>`;
-        mailHtml = insertBeforeClosing(mailHtml, tableHtml);
-        if (hidden > 0) {
-          const note = `\n<p>… và ${hidden} sinh viên khác (xem file Excel đính kèm).</p>`;
-          mailHtml = insertBeforeClosing(mailHtml, note);
-          const data = rows.map(r => ({
-            'MSSV': r.student_id,
-            'Họ tên': fullName(r),
-            'Lớp': r.class_code || '',
-          }));
-          const ws = XLSX.utils.json_to_sheet(data);
-          ws['!cols'] = [{ wch: 14 }, { wch: 30 }, { wch: 16 }];
-          const wb = XLSX.utils.book_new();
-          XLSX.utils.book_append_sheet(wb, ws, 'PhanCong');
-          const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-          attachBytes += buf.length;
-          mailAttachments.push({ filename: 'phan-cong-sinh-vien.xlsx', content: buf });
+          mailHtml = insertBeforeClosing(mailHtml, tableHtml);
+          if (hidden > 0) {
+            const note = `\n<p>… và ${hidden} sinh viên khác (xem file Excel đính kèm).</p>`;
+            mailHtml = insertBeforeClosing(mailHtml, note);
+            const data = assignRows.map(r => ({
+              'MSSV': r.student_id,
+              'Họ tên': fullName(r),
+              'Lớp': r.class_code || '',
+            }));
+            const ws = XLSX.utils.json_to_sheet(data);
+            ws['!cols'] = [{ wch: 14 }, { wch: 30 }, { wch: 16 }];
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'PhanCong');
+            const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+            attachBytes += buf.length;
+            mailAttachments.push({ filename: 'phan-cong-sinh-vien.xlsx', content: buf });
+          }
         }
-      }
-    }
 
-    if (linkItems.length > 0) {
-      mailHtml += `\n<p><strong>Tài liệu tham chiếu:</strong></p><ul>${linkItems.join('')}</ul>`;
-    }
+        // File đính kèm của công việc: nếu cộng thêm vượt trần 25MB của Gmail thì tự chuyển sang link tải Cloud
+        for (const a of attRes.rows) {
+          const isStoredFile = isLocalUpload(a.file_url) || supaStorage.isStorageUrl(a.file_url);
+          const displayLabel = a.file_name || storedNameOf(a.file_url) || a.file_url || 'attachment';
+          if ((a.file_type || '') === 'link' || !isStoredFile) {
+            if (a.file_url) linkItems.push(`<li><a href="${escHtml(absoluteFileUrl(req, a.file_url))}">${escHtml(displayLabel)}</a></li>`);
+            continue;
+          }
+          const buf = await loadAttachmentBuffer(a);
+          if (!buf) {
+            skippedFiles.push(displayLabel);
+            continue;
+          }
+          if (attachBytes + buf.length > MAX_ATTACH) {
+            const downloadUrl = absoluteFileUrl(req, a.file_url);
+            if (downloadUrl) {
+              linkItems.push(`<li><a href="${escHtml(downloadUrl)}">${escHtml(displayLabel)}</a> <em>(link tải do vượt giới hạn 25MB đính kèm Gmail)</em></li>`);
+              overflowLinks.push(displayLabel);
+              continue;
+            }
+          }
+          attachBytes += buf.length;
+          mailAttachments.push({ filename: displayLabel, content: buf });
+        }
 
-    const MAX_ATTACH = 25 * 1024 * 1024; // Gmail chặn email > 25MB (tính cả file Excel phân công)
-    if (attachBytes > MAX_ATTACH) {
-      return res.status(400).json({
-        success: false,
-        message: `Tổng file đính kèm ${(attachBytes / 1024 / 1024).toFixed(1)}MB vượt giới hạn 25MB của Gmail — gỡ bớt file rồi gửi lại.`,
-      });
-    }
+        if (linkItems.length > 0) {
+          mailHtml += `\n<p><strong>Tài liệu tham chiếu:</strong></p><ul>${linkItems.join('')}</ul>`;
+        }
 
-    try {
-      const smtpConfig = await getUserSmtpConfig(req.user.id);
-      await require('./services/mail.service').sendMail({
-        to: toList,
-        cc: ccList,
-        subject: task.title,
-        html: mailHtml,
-        attachments: mailAttachments,
-        smtpConfig,
+        if (attachBytes > MAX_ATTACH) {
+          const sizeErr = new Error(`Tổng file đính kèm ${(attachBytes / 1024 / 1024).toFixed(1)}MB vượt giới hạn 25MB của Gmail — gỡ bớt file rồi gửi lại.`);
+          sizeErr.status = 400;
+          throw sizeErr;
+        }
+
+        await sendMailNow({
+          to: toList,
+          cc: ccList,
+          subject: task.title,
+          html: mailHtml,
+          attachments: mailAttachments,
+          smtpConfig,
+        });
+
+        return {
+          sent: mailAttachments.length,
+          links: linkItems.length,
+          skipped: skippedFiles,
+          overflowLinks,
+        };
       });
     } catch (mailErr) {
-      return res.status(502).json({ success: false, message: mailErr.message });
+      return res.status(mailErr.status || 502).json({ success: false, message: mailErr.message });
     }
-    const logs = [];
-    for (const r of recipRes.rows) {
-      const result = await pool.query(
-        `INSERT INTO email_reminders (task_id, recipient_email, recipient_type, subject, body_content, send_type, kind, scheduled_at, sent_at, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'Đã gửi') RETURNING *`,
-        [taskId, r.recipient_email, r.recipient_group || 'GVCN', task.title, task.content || '', sendType, r.kind || 'to']
-      );
-      logs.push(result.rows[0]);
-    }
+
+    const logs = await bulkInsertEmailReminders(taskId, recipRes.rows, task.title, task.content || '', sendType);
     await pool.query(`UPDATE tasks SET status='Đã gửi', updated_at=CURRENT_TIMESTAMP WHERE id=$1`, [taskId]);
+    syncCalendarSafe(taskId, req.user.id);
     res.json({
       success: true,
       data: logs,
-      attachments: { sent: mailAttachments.length, links: linkItems.length, skipped: skippedFiles },
+      attachments: sendSummary,
     });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -1184,52 +1366,55 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
 // Chỉ nhắc task đang 'Đã gửi' và CHỈ 1 LẦN cho mỗi task, trước deadline.
 // Quá deadline → closeExpiredTasks() chuyển 'Kết thúc' nên không còn nhắc.
 // Endpoint chạy tay để test: POST /api/reminders/run.
+let remindersRunning = false;
 async function runReminders() {
-  const { sendMail, reminderHtml } = require('./services/mail.service');
-  const out = { reminded: [], skipped: 0, errors: [] };
-  await closeExpiredTasks(); // task quá hạn đã thành Kết thúc → không nhắc
-  const tasksRes = await pool.query(
-    `SELECT * FROM tasks WHERE status = 'Đã gửi' AND deadline IS NOT NULL`
-  );
-  const now = Date.now();
-  for (const task of tasksRes.rows) {
-    try {
-      const recipRes = await pool.query(
-        `SELECT * FROM task_recipients WHERE task_id = $1 AND (kind IS NULL OR kind != 'cc')`,
-        [task.id]
-      );
-      if (recipRes.rows.length === 0) { out.skipped += 1; continue; }
-      // Đã nhắc lần nào chưa? Có rồi thì thôi (mỗi task chỉ 1 mail nhắc).
-      const sent = await pool.query(
-        `SELECT 1 FROM email_reminders WHERE task_id = $1 AND send_type = 'Nhắc tự động' LIMIT 1`,
-        [task.id]
-      );
-      if ((sent.rowCount ?? 0) > 0) { out.skipped += 1; continue; }
-      const msLeft = new Date(task.deadline).getTime() - now;
-      const remindMs = (Number(task.remind_before_days) || 0) * 24 * 3600 * 1000;
-      // Chỉ nhắc khi còn thời gian (chưa quá hạn) và đã vào cửa sổ "nhắc trước N ngày".
-      if (remindMs <= 0 || msLeft <= 0 || msLeft > remindMs) { out.skipped += 1; continue; }
-      const subject = `[Nhắc hạn] ${task.title}`;
-      const smtpConfig = task.created_by ? await getUserSmtpConfig(task.created_by) : null;
-      await sendMail({
-        to: recipRes.rows.map(r => r.recipient_email),
-        subject,
-        html: reminderHtml(task),
-        smtpConfig,
-      });
-      for (const r of recipRes.rows) {
-        await pool.query(
-          `INSERT INTO email_reminders (task_id, recipient_email, recipient_type, subject, body_content, send_type, kind, scheduled_at, sent_at, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'Đã gửi')`,
-          [task.id, r.recipient_email, r.recipient_group || 'GVCN', subject, task.content || '', 'Nhắc tự động', r.kind || 'to']
-        );
-      }
-      out.reminded.push(task.id);
-    } catch (e) {
-      out.errors.push({ taskId: task.id, message: e.message });
-    }
+  if (remindersRunning) {
+    return { reminded: [], skipped: 0, errors: [], skippedRunning: true };
   }
-  return out;
+  remindersRunning = true;
+  try {
+    const { sendMail, reminderHtml } = require('./services/mail.service');
+    const out = { reminded: [], skipped: 0, errors: [] };
+    await closeExpiredTasks(); // task quá hạn đã thành Kết thúc → không nhắc
+    const tasksRes = await pool.query(
+      `SELECT * FROM tasks WHERE status = 'Đã gửi' AND deadline IS NOT NULL`
+    );
+    const now = Date.now();
+    for (const task of tasksRes.rows) {
+      try {
+        const recipRes = await pool.query(
+          `SELECT * FROM task_recipients WHERE task_id = $1 AND (kind IS NULL OR kind != 'cc')`,
+          [task.id]
+        );
+        if (recipRes.rows.length === 0) { out.skipped += 1; continue; }
+        // Đã nhắc lần nào chưa? Có rồi thì thôi (mỗi task chỉ 1 mail nhắc).
+        const sent = await pool.query(
+          `SELECT 1 FROM email_reminders WHERE task_id = $1 AND send_type = 'Nhắc tự động' LIMIT 1`,
+          [task.id]
+        );
+        if ((sent.rowCount ?? 0) > 0) { out.skipped += 1; continue; }
+        const msLeft = new Date(task.deadline).getTime() - now;
+        const remindMs = (Number(task.remind_before_days) || 0) * 24 * 3600 * 1000;
+        // Chỉ nhắc khi còn thời gian (chưa quá hạn) và đã vào cửa sổ "nhắc trước N ngày".
+        if (remindMs <= 0 || msLeft <= 0 || msLeft > remindMs) { out.skipped += 1; continue; }
+        const subject = `[Nhắc hạn] ${task.title}`;
+        const smtpConfig = task.created_by ? await getUserSmtpConfig(task.created_by) : null;
+        await sendMail({
+          to: recipRes.rows.map(r => r.recipient_email),
+          subject,
+          html: reminderHtml(task),
+          smtpConfig,
+        });
+        await bulkInsertEmailReminders(task.id, recipRes.rows, subject, task.content || '', 'Nhắc tự động');
+        out.reminded.push(task.id);
+      } catch (e) {
+        out.errors.push({ taskId: task.id, message: e.message });
+      }
+    }
+    return out;
+  } finally {
+    remindersRunning = false;
+  }
 }
 
 app.post('/api/reminders/run', async (req, res) => {

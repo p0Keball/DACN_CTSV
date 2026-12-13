@@ -53,6 +53,17 @@ export const saveMySmtp = async (data: { smtp_user?: string; smtp_pass?: string;
 // Gửi mail kiểm tra cấu hình SMTP đang lưu (verify đăng nhập + gửi thử)
 export const testMySmtp = async (to?: string) =>
   (await axios.post(`${API_BASE_URL}/auth/smtp/test`, { to })).data;
+
+// Tích hợp Google Calendar (OAuth 2.0 — nhận thông báo công việc qua điện thoại)
+export const getGoogleCalendarStatus = async () =>
+  (await axios.get(`${API_BASE_URL}/google-calendar/status`)).data;
+export const getGoogleCalendarAuthUrl = async () =>
+  (await axios.get(`${API_BASE_URL}/google-calendar/auth-url`)).data;
+export const syncGoogleCalendarAll = async () =>
+  (await axios.post(`${API_BASE_URL}/google-calendar/sync-all`)).data;
+export const disconnectGoogleCalendar = async () =>
+  (await axios.delete(`${API_BASE_URL}/google-calendar/disconnect`)).data;
+
 export const logout = () => {
   localStorage.removeItem('ctsv_token');
   localStorage.removeItem('ctsv_user');
