@@ -58,7 +58,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   const [fKeyword, setFKeyword] = useState('');
   const [fMonth, setFMonth] = useState<string | null>(null);
   const [fMonthVal, setFMonthVal] = useState<dayjs.Dayjs | null>(null);
-  const [fAssigned, setFAssigned] = useState('all');
+  const [fTaskType, setFTaskType] = useState('all');
   const [fStatus, setFStatus] = useState<string | undefined>(undefined);
   const [fPriority, setFPriority] = useState<string | undefined>(undefined);
   const [fSemester, setFSemester] = useState<string | undefined>(undefined);
@@ -115,13 +115,13 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
     return () => window.clearTimeout(t);
   }, [fSearch]);
 
-  const hasActiveFilters = !!(fSearch || fMonth || fAssigned !== 'all' || fStatus || fPriority || fSemester || fSource || fUpcoming);
+  const hasActiveFilters = !!(fSearch || fMonth || fTaskType !== 'all' || fStatus || fPriority || fSemester || fSource || fUpcoming);
   const resetFilters = () => {
     setFSearch('');
     setFKeyword('');
     setFMonth(null);
     setFMonthVal(null);
-    setFAssigned('all');
+    setFTaskType('all');
     setFStatus(undefined);
     setFPriority(undefined);
     setFSemester(undefined);
@@ -141,14 +141,14 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
     const res = await getTasks({
       ...(fKeyword ? { search: fKeyword } : {}),
       ...(fMonth ? { month: fMonth } : {}),
-      ...(fAssigned !== 'all' ? { assigned: fAssigned } : {}),
+      ...(fTaskType !== 'all' ? { task_type: fTaskType } : {}),
       ...(fUpcoming ? { status: 'Đã gửi' } : fStatus ? { status: fStatus } : {}),
       ...(fPriority ? { priority: fPriority } : {}),
       ...(fSemester ? { semester: fSemester } : {}),
       ...(fSource ? { source: fSource } : {}),
     });
     if (res.success) setTasks(res.data);
-  }, [fKeyword, fMonth, fAssigned, fStatus, fUpcoming, fPriority, fSemester, fSource]);
+  }, [fKeyword, fMonth, fTaskType, fStatus, fUpcoming, fPriority, fSemester, fSource]);
 
   useEffect(() => {
     let isMounted = true;
@@ -433,21 +433,22 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
           />
           <DatePicker
             picker="month"
-            style={{ width: 128 }}
-            placeholder="Tháng deadline"
+            style={{ width: 132 }}
+            placeholder="Lọc theo tháng"
+            title="Lọc các công việc Đã gửi và Kết thúc trong tháng"
             format="MM/YYYY"
             value={fMonthVal}
             onChange={(v) => { setFMonthVal(v); setFMonth(v ? v.format('YYYY-MM') : null); }}
             allowClear
           />
           <Select
-            style={{ width: 136 }}
-            value={fAssigned}
-            onChange={setFAssigned}
+            style={{ width: 126 }}
+            value={fTaskType}
+            onChange={setFTaskType}
             options={[
-              { value: 'all', label: 'Mọi công việc' },
-              { value: '1', label: 'Có phân công SV' },
-              { value: '0', label: 'Chưa phân công' },
+              { value: 'all', label: 'Mọi loại việc' },
+              { value: 'ThongBaoDon', label: 'Thông báo' },
+              { value: 'ChienDichPhanCong', label: 'Chiến dịch' },
             ]}
           />
           {hasActiveFilters && (

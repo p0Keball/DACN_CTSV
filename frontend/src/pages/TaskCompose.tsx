@@ -191,6 +191,7 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
   const [form] = Form.useForm();
   const [sourceWatch, setSourceWatch] = useState<string>('Thủ công');
   const [taskTypeWatch, setTaskTypeWatch] = useState<string>('ThongBaoDon');
+  const deadlineWatch = Form.useWatch('deadline', form);
   const [semesters, setSemesters] = useState<string[]>(['HK1 2026-2027', 'HK2 2026-2027']);
   const [semModalOpen, setSemModalOpen] = useState(false);
 
@@ -767,6 +768,7 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
       task_type: effectiveTaskType,
       title: cleanTitle,
       deadline: deadlineValue ? (deadlineValue as unknown as { toISOString: () => string }).toISOString() : null,
+      remind_before_days: deadlineValue ? (values.remind_before_days ?? 0) : 0,
       ref_issue_date: refDateValue ? dayjs((refDateValue as unknown as { toISOString?: () => string }).toISOString ? (refDateValue as unknown as { toISOString: () => string }).toISOString() : undefined).format('YYYY-MM-DD') : (values.ref_issue_date ? dayjs(values.ref_issue_date as string).format('YYYY-MM-DD') : null),
       status,
     };
@@ -909,7 +911,8 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
       const res = await sendTaskEmail(taskId, sendType, includeAssignments);
       if (!res.success) throw new Error(res.message || 'Gửi thất bại');
       const att = res.attachments as { sent?: number; links?: number; skipped?: string[] } | undefined;
-      message.success(`Đã gửi email tới ${res.data.length} người nhận${att?.sent ? `, kèm ${att.sent} file` : ''}`);
+      const doneNote = res.status === 'Kết thúc' ? ' (đã tự chuyển Kết thúc)' : '';
+      message.success(`Đã gửi email tới ${res.data.length} người nhận${att?.sent ? `, kèm ${att.sent} file` : ''}${doneNote}`);
       if (att?.skipped?.length) message.warning(`Không đính kèm được (file mất trên máy chủ): ${att.skipped.join(', ')}`, 6);
       done();
     } catch (e) {
@@ -1308,12 +1311,39 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
                   />
                 </Space.Compact>
               </Form.Item>
-              <Form.Item name="deadline" label="Deadline" rules={[{ required: true, message: 'Chọn deadline' }]}>
-                <DatePicker showTime format="DD/MM/YYYY HH:mm" style={{ width: '100%' }} />
-              </Form.Item>
-              <Form.Item name="remind_before_days" label="Nhắc trước hạn (ngày)" style={{ marginBottom: 12 }}>
-                <InputNumber min={0} max={30} style={{ width: '100%' }} />
-              </Form.Item>
+              {(() => {
+                const isCampaign = taskTypeWatch === 'ChienDichPhanCong' || selectedStudents.length > 0;
+                const hasDeadline = Boolean(deadlineWatch);
+                return (
+                  <>
+                    <Form.Item
+                      name="deadline"
+                      label="Deadline"
+                      rules={isCampaign ? [{ required: true, message: 'Chiến dịch phân công bắt buộc chọn deadline' }] : []}
+                      style={{ marginBottom: !isCampaign && !hasDeadline ? 6 : 12 }}
+                    >
+                      <DatePicker
+                        showTime
+                        format="DD/MM/YYYY HH:mm"
+                        style={{ width: '100%' }}
+                        allowClear={!isCampaign}
+                        placeholder={isCampaign ? 'Chọn hạn chót (bắt buộc)' : 'Bỏ trống nếu không có hạn chót'}
+                        onChange={(v) => {
+                          if (!v) form.setFieldsValue({ remind_before_days: 0 });
+                        }}
+                      />
+                    </Form.Item>
+                    {!isCampaign && !hasDeadline && (
+                      <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 12, lineHeight: 1.45 }}>
+                        Không có deadline: chỉ gửi email, không thêm vào Google Calendar và tự chuyển <strong>Kết thúc</strong> ngay khi gửi.
+                      </div>
+                    )}
+                    <Form.Item name="remind_before_days" label="Nhắc trước hạn (ngày)" style={{ marginBottom: 12 }}>
+                      <InputNumber min={0} max={30} style={{ width: '100%' }} disabled={!hasDeadline} />
+                    </Form.Item>
+                  </>
+                );
+              })()}
               <Form.Item name="priority" label="Ưu tiên" style={{ marginBottom: 0 }}>
                 <Select options={[{ value: 'Cao', label: 'Cao' }, { value: 'Bình thường', label: 'Bình thường' }, { value: 'Thấp', label: 'Thấp' }]} />
               </Form.Item>

@@ -947,15 +947,20 @@ app.delete('/api/students/:id', async (req, res) => {
 
 // === CRUD CÔNG VIỆC (TASKS) — mỗi tài khoản quản lý danh sách công việc riêng ===
 // Mới soạn lên đầu (created_at DESC). Lọc cộng dồn: ?search= (tiêu đề),
-// ?month=YYYY-MM (tháng deadline), ?assigned=1|0, ?status=, ?priority=, ?semester=, ?source=.
+// ?month=YYYY-MM (lọc việc Đã gửi & Kết thúc trong tháng), ?task_type=ThongBaoDon|ChienDichPhanCong, ?assigned=1|0, ?status=, ?priority=, ?semester=, ?source=.
 app.get('/api/tasks', async (req, res) => {
   try {
     await closeExpiredTasks();
-    const { search, month, assigned, status, priority, semester, source } = req.query;
+    const { search, month, task_type, assigned, status, priority, semester, source } = req.query;
     const conds = ['t.created_by = $1'];
     const params = [req.user.id];
     if (search) { params.push(`%${search}%`); conds.push(`t.title ILIKE $${params.length}`); }
-    if (month) { params.push(month); conds.push(`to_char(t.deadline, 'YYYY-MM') = $${params.length}`); }
+    if (month) {
+      params.push(month);
+      conds.push(`t.status IN ('Đã gửi', 'Kết thúc') AND to_char(COALESCE(t.deadline, t.updated_at, t.created_at), 'YYYY-MM') = $${params.length}`);
+    }
+    if (task_type === 'ChienDichPhanCong') conds.push(`t.task_type = 'ChienDichPhanCong'`);
+    else if (task_type === 'ThongBaoDon') conds.push(`(t.task_type = 'ThongBaoDon' OR t.task_type IS NULL)`);
     if (assigned === '1') conds.push(`EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id)`);
     else if (assigned === '0') conds.push(`NOT EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id)`);
     if (status) { params.push(status); conds.push(`t.status = $${params.length}`); }
@@ -1237,6 +1242,9 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     const taskRes = await pool.query('SELECT * FROM tasks WHERE id = $1 AND created_by = $2', [taskId, req.user.id]);
     if (taskRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
     const task = taskRes.rows[0];
+    if (task.task_type === 'ChienDichPhanCong' && !task.deadline) {
+      return res.status(400).json({ success: false, message: 'Chiến dịch phân công bắt buộc phải có hạn chót (deadline) trước khi gửi.' });
+    }
     const recipRes = await pool.query('SELECT * FROM task_recipients WHERE task_id = $1', [taskId]);
     if (recipRes.rows.length === 0) return res.status(400).json({ success: false, message: 'Chưa có người nhận nào. Hãy thêm người nhận trước khi gửi.' });
 
@@ -1393,10 +1401,13 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     }
 
     const logs = await bulkInsertEmailReminders(taskId, recipRes.rows, task.title, task.content || '', sendType);
-    await pool.query(`UPDATE tasks SET status='Đã gửi', updated_at=CURRENT_TIMESTAMP WHERE id=$1`, [taskId]);
+    // Thông báo bình thường không có deadline -> gửi xong tự chuyển 'Kết thúc' luôn (không cần theo dõi hạn & không thêm Calendar)
+    const finalStatus = task.deadline ? 'Đã gửi' : 'Kết thúc';
+    await pool.query(`UPDATE tasks SET status=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2`, [finalStatus, taskId]);
     syncCalendarSafe(taskId, req.user.id);
     res.json({
       success: true,
+      status: finalStatus,
       data: logs,
       attachments: sendSummary,
     });
