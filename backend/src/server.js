@@ -141,6 +141,7 @@ app.post('/api/auth/change-password', async (req, res) => {
 });
 
 const { encryptSecret, decryptSecret, clearTransporterCache } = require('./services/mail.service');
+const gcal = require('./services/googleCalendar.service');
 
 // Lấy cấu hình SMTP cá nhân của 1 user (nếu đã cài), ngược lại trả null để dùng .env
 async function getUserSmtpConfig(userId) {
@@ -153,11 +154,43 @@ async function getUserSmtpConfig(userId) {
   return { userId, user: row.smtp_user, pass, from: row.smtp_from || '' };
 }
 
-// Cấu hình SMTP cá nhân của chính user đang đăng nhập (mọi tài khoản đều tự cài được)
+// Lấy đồng thời cấu hình Hybrid cho 1 user: ưu tiên Gmail API (HTTPS 443) + dự phòng SMTP Pool
+async function getUserMailConfigs(userId) {
+  const smtpConfig = await getUserSmtpConfig(userId);
+  let gmailConfig = null;
+  if (userId && gcal.getConfig().configured) {
+    try {
+      const creds = await gcal.getUserCalendarCreds(pool, userId);
+      if (creds?.refreshToken && creds?.email) {
+        gmailConfig = {
+          email: creds.email,
+          refreshToken: creds.refreshToken,
+          from: smtpConfig?.from || '',
+        };
+      }
+    } catch {
+      // Bảng chưa có cột Google Calendar hoặc lỗi đọc -> tự rơi về SMTP
+    }
+  }
+  return { smtpConfig, gmailConfig };
+}
+
+// Cấu hình SMTP cá nhân & trạng thái Gmail API của chính user đang đăng nhập
 app.get('/api/auth/smtp', async (req, res) => {
   try {
     const r = await pool.query('SELECT smtp_user, smtp_pass_enc, smtp_from FROM users WHERE id = $1', [req.user.id]);
     const row = r.rows[0] || {};
+    let gmailEmail = '';
+    let gmailConnected = false;
+    if (gcal.getConfig().configured) {
+      try {
+        const creds = await gcal.getUserCalendarCreds(pool, req.user.id);
+        if (creds?.refreshToken && creds?.email) {
+          gmailConnected = true;
+          gmailEmail = creds.email;
+        }
+      } catch { /* bỏ qua */ }
+    }
     res.json({
       success: true,
       data: {
@@ -165,6 +198,8 @@ app.get('/api/auth/smtp', async (req, res) => {
         smtp_from: row.smtp_from || '',
         has_smtp_pass: Boolean(row.smtp_pass_enc),
         fallback_email: process.env.SMTP_USER || '',
+        gmail_api_connected: gmailConnected,
+        gmail_api_email: gmailEmail,
       },
     });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -199,42 +234,47 @@ app.put('/api/auth/smtp', async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// Kiểm tra nhanh cấu hình SMTP đang lưu: verify đăng nhập + (nếu không DRY_RUN) gửi 1 mail thử cho chính mình
+// Kiểm tra nhanh cấu hình gửi mail đang lưu: ưu tiên Gmail API (HTTPS 443), fallback SMTP
 app.post('/api/auth/smtp/test', async (req, res) => {
   try {
     const { verifySmtp, sendMail, DRY_RUN } = require('./services/mail.service');
-    const cfg = await getUserSmtpConfig(req.user.id);
-    const hasDefault = !!(process.env.SMTP_USER && process.env.SMTP_PASS);
-    if (!cfg && !hasDefault) {
+    const { smtpConfig, gmailConfig } = await getUserMailConfigs(req.user.id);
+    const hasDefaultSmtp = !!(process.env.SMTP_USER && process.env.SMTP_PASS);
+    if (!gmailConfig && !smtpConfig && !hasDefaultSmtp) {
       return res.status(400).json({
         success: false,
-        message: 'Chưa lưu cấu hình Gmail cá nhân và backend cũng chưa có SMTP mặc định. Hãy nhập Gmail + App Password rồi bấm "Lưu cấu hình email" trước.',
+        message: 'Chưa kết nối Google (Gmail API) và cũng chưa cấu hình SMTP. Hãy kết nối Google ở tab "Google (Calendar & Gmail)" hoặc nhập SMTP trước.',
       });
     }
-    const to = String(req.body?.to ?? '').trim() || cfg?.user || process.env.SMTP_USER;
-    const login = await verifySmtp(cfg);
+    const to = String(req.body?.to ?? '').trim() || gmailConfig?.email || smtpConfig?.user || process.env.SMTP_USER;
+    if (!gmailConfig) {
+      await verifySmtp(smtpConfig);
+    }
+    const senderEmail = gmailConfig?.email || smtpConfig?.user || process.env.SMTP_USER;
+    const modeLabel = gmailConfig ? 'Gmail REST API (HTTPS 443)' : 'Gmail SMTP';
     const result = await sendMail({
       to: [to],
       subject: '[CTSV] Kiểm tra cấu hình email gửi',
-      html: `<p>Đây là email kiểm tra cấu hình SMTP của hệ thống Trợ lý CTSV.</p>
-             <p>Tài khoản gửi: <strong>${login.user}</strong></p>
+      html: `<p>Đây là email kiểm tra cấu hình gửi thư của hệ thống Trợ lý CTSV.</p>
+             <p>Phương thức gửi: <strong>${modeLabel}</strong></p>
+             <p>Tài khoản gửi: <strong>${senderEmail}</strong></p>
              <p>Thời điểm: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</p>`,
-      smtpConfig: cfg,
+      smtpConfig,
+      gmailConfig,
     });
     res.json({
       success: true,
       message: DRY_RUN
-        ? `Đăng nhập SMTP OK (${login.user}). Đang bật MAIL_DRY_RUN nên không gửi mail thật.`
-        : `Đã gửi mail kiểm tra tới ${to}. Mở hộp thư để xác nhận.`,
-      data: { to, from: login.user, dryRun: !!result.dryRun },
+        ? `Kiểm tra OK qua ${modeLabel} (${senderEmail}). Đang bật MAIL_DRY_RUN nên không gửi mail thật.`
+        : `Đã gửi mail kiểm tra tới ${to} qua ${modeLabel}. Mở hộp thư để xác nhận.`,
+      data: { to, from: senderEmail, transport: result.transport || (gmailConfig ? 'gmail-api' : 'smtp'), dryRun: !!result.dryRun },
     });
   } catch (err) {
-    res.status(502).json({ success: false, message: err.message });
+    res.status(err.status || 502).json({ success: false, message: err.message });
   }
 });
 
-// === TÍCH HỢP GOOGLE CALENDAR (OAuth 2.0 — thông báo công việc trên điện thoại) ===
-const gcal = require('./services/googleCalendar.service');
+// === TÍCH HỢP GOOGLE CALENDAR & GMAIL API (OAuth 2.0) ===
 
 const syncCalendarSafe = (taskId, userId) => {
   gcal.syncTaskToCalendar(pool, taskId, userId).catch((err) => {
@@ -1246,7 +1286,7 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
         )).rows
       : [];
 
-    const smtpConfig = await getUserSmtpConfig(req.user.id);
+    const { smtpConfig, gmailConfig } = await getUserMailConfigs(req.user.id);
     const { mailQueue, sendMailNow } = require('./services/mail.service');
 
     // Đưa bước nạp buffer file + dựng Excel + gửi SMTP vào MailQueue để tại 1 thời điểm
@@ -1338,6 +1378,7 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
           html: mailHtml,
           attachments: mailAttachments,
           smtpConfig,
+          gmailConfig,
         });
 
         return {
@@ -1398,12 +1439,13 @@ async function runReminders() {
         // Chỉ nhắc khi còn thời gian (chưa quá hạn) và đã vào cửa sổ "nhắc trước N ngày".
         if (remindMs <= 0 || msLeft <= 0 || msLeft > remindMs) { out.skipped += 1; continue; }
         const subject = `[Nhắc hạn] ${task.title}`;
-        const smtpConfig = task.created_by ? await getUserSmtpConfig(task.created_by) : null;
+        const { smtpConfig, gmailConfig } = task.created_by ? await getUserMailConfigs(task.created_by) : { smtpConfig: null, gmailConfig: null };
         await sendMail({
           to: recipRes.rows.map(r => r.recipient_email),
           subject,
           html: reminderHtml(task),
           smtpConfig,
+          gmailConfig,
         });
         await bulkInsertEmailReminders(task.id, recipRes.rows, subject, task.content || '', 'Nhắc tự động');
         out.reminded.push(task.id);

@@ -63,11 +63,20 @@ const SettingsPage: React.FC = () => {
   const [smtpForm] = Form.useForm();
   const [smtpSaving, setSmtpSaving] = useState(false);
   const [smtpTesting, setSmtpTesting] = useState(false);
-  const [smtpInfo, setSmtpInfo] = useState<{ smtp_user: string; smtp_from: string; has_smtp_pass: boolean; fallback_email: string }>({
+  const [smtpInfo, setSmtpInfo] = useState<{
+    smtp_user: string;
+    smtp_from: string;
+    has_smtp_pass: boolean;
+    fallback_email: string;
+    gmail_api_connected?: boolean;
+    gmail_api_email?: string;
+  }>({
     smtp_user: '',
     smtp_from: '',
     has_smtp_pass: false,
     fallback_email: '',
+    gmail_api_connected: false,
+    gmail_api_email: '',
   });
 
   // Tab 2: Đổi mật khẩu
@@ -378,17 +387,26 @@ const SettingsPage: React.FC = () => {
       key: 'smtp',
       label: <span><MailOutlined /> Email gửi cá nhân (SMTP)</span>,
       children: (
-        <div style={{ maxWidth: 540 }}>
+        <div style={{ maxWidth: 560 }}>
+          {smtpInfo.gmail_api_connected && (
+            <Alert
+              type="success"
+              showIcon
+              style={{ marginBottom: 14 }}
+              message={`Đang ưu tiên gửi mail bằng Gmail API (HTTPS 443): ${smtpInfo.gmail_api_email}`}
+              description="Tài khoản này đã kết nối Google OAuth nên hệ thống tự ưu tiên gửi email qua Gmail REST API (hoạt động ổn định cả trên Render Free, không cần App Password). Cấu hình SMTP bên dưới đóng vai trò dự phòng (Fallback) khi chạy Local / VPS."
+            />
+          )}
           <Alert
             type={smtpInfo.smtp_user && smtpInfo.has_smtp_pass ? 'success' : 'info'}
             showIcon
             style={{ marginBottom: 16 }}
             message={
               smtpInfo.smtp_user && smtpInfo.has_smtp_pass
-                ? `Đang gửi mail bằng Gmail cá nhân: ${smtpInfo.smtp_user}`
-                : `Đang dùng email mặc định của hệ thống${smtpInfo.fallback_email ? ` (${smtpInfo.fallback_email})` : ''}`
+                ? `SMTP dự phòng (App Password): ${smtpInfo.smtp_user}`
+                : `SMTP mặc định của hệ thống${smtpInfo.fallback_email ? ` (${smtpInfo.fallback_email})` : ' (chưa cấu hình)'}`
             }
-            description="Mỗi tài khoản có thể tự cấu hình Gmail + Mật khẩu ứng dụng (App Password 16 ký tự từ Google Account) để gửi email công việc và nhắc hạn bằng đúng địa chỉ của mình. Mật khẩu được mã hóa AES-256 trước khi lưu."
+            description="Nếu chạy trên Render Free (bị chặn cổng SMTP 587/465), hãy qua tab 'Google (Calendar & Gmail)' bấm Kết nối Google 1 lần để gửi mail qua Gmail API (HTTPS 443). Ở máy Local/VPS vẫn dùng được SMTP cá nhân bình thường."
           />
           <Form form={smtpForm} layout="vertical" onFinish={handleSaveSmtp}>
             <Form.Item
@@ -425,8 +443,8 @@ const SettingsPage: React.FC = () => {
               <Button
                 onClick={handleTestSmtp}
                 loading={smtpTesting}
-                disabled={!smtpInfo.smtp_user && !smtpInfo.fallback_email}
-                title="Kiểm tra cấu hình đã lưu (nhớ bấm Lưu trước nếu vừa sửa)"
+                disabled={!smtpInfo.gmail_api_connected && !smtpInfo.smtp_user && !smtpInfo.fallback_email}
+                title="Kiểm tra gửi thử qua Gmail API (ưu tiên) hoặc SMTP đã lưu"
               >
                 Gửi thử
               </Button>
@@ -445,7 +463,7 @@ const SettingsPage: React.FC = () => {
     },
     {
       key: 'calendar',
-      label: <span><CalendarOutlined /> Google Calendar</span>,
+      label: <span><CalendarOutlined /> Google (Calendar &amp; Gmail)</span>,
       children: (
         <div style={{ maxWidth: 620 }}>
           {!gcalInfo.configured ? (
@@ -456,7 +474,7 @@ const SettingsPage: React.FC = () => {
               message="Backend chưa cấu hình Google OAuth 2.0"
               description={
                 <div>
-                  <div>Để bật kết nối Google Calendar, cần điền <code>GOOGLE_CLIENT_ID</code> và <code>GOOGLE_CLIENT_SECRET</code> trong <code>backend/.env</code> (lấy miễn phí từ Google Cloud Console).</div>
+                  <div>Để bật kết nối Google (Calendar + Gmail API), cần điền <code>GOOGLE_CLIENT_ID</code> và <code>GOOGLE_CLIENT_SECRET</code> trong <code>backend/.env</code> (lấy miễn phí từ Google Cloud Console).</div>
                   {gcalInfo.redirect_uri && (
                     <div style={{ marginTop: 6 }}>
                       Authorized Redirect URI cần khai báo: <code>{gcalInfo.redirect_uri}</code>
@@ -472,13 +490,13 @@ const SettingsPage: React.FC = () => {
               style={{ marginBottom: 16 }}
               message={
                 gcalInfo.connected
-                  ? `Đã kết nối Google Calendar: ${gcalInfo.google_email || 'Tài khoản Google'}`
-                  : 'Chưa kết nối Google Calendar'
+                  ? `Đã kết nối Google: ${gcalInfo.google_email || 'Tài khoản Google'}`
+                  : 'Chưa kết nối tài khoản Google'
               }
               description={
                 gcalInfo.connected
-                  ? `Kết nối lúc ${gcalInfo.connected_at ? dayjs(gcalInfo.connected_at).format('DD/MM/YYYY HH:mm') : '—'} • Đang đồng bộ ${gcalInfo.synced_count} công việc. Mọi công việc "Đã gửi" có hạn chót sẽ tự động đẩy lên lịch điện thoại của bạn.`
-                  : 'Kết nối tài khoản Google để nhận thông báo đẩy (Push Notification) về hạn chót công việc trực tiếp trên điện thoại Android / iOS, kể cả khi tắt web.'
+                  ? `Kết nối lúc ${gcalInfo.connected_at ? dayjs(gcalInfo.connected_at).format('DD/MM/YYYY HH:mm') : '—'} • Đang đồng bộ ${gcalInfo.synced_count} công việc lên lịch điện thoại và ưu tiên gửi email công việc qua Gmail API (HTTPS 443, không cần App Password).`
+                  : 'Kết nối tài khoản Google 1 lần để vừa nhận thông báo đẩy hạn chót trên điện thoại (Google Calendar), vừa gửi email công việc & nhắc hạn bằng Gmail API qua HTTPS 443 (chạy ổn định trên Render Free).'
               }
             />
           )}
@@ -492,7 +510,7 @@ const SettingsPage: React.FC = () => {
                 disabled={!gcalInfo.configured}
                 onClick={handleConnectGcal}
               >
-                Kết nối Google Calendar
+                Kết nối Google (Calendar &amp; Gmail)
               </Button>
             ) : (
               <>
@@ -502,14 +520,20 @@ const SettingsPage: React.FC = () => {
                   loading={gcalSyncing}
                   onClick={handleSyncAllGcal}
                 >
-                  Đồng bộ công việc ngay
+                  Đồng bộ lịch ngay
+                </Button>
+                <Button
+                  onClick={handleTestSmtp}
+                  loading={smtpTesting}
+                >
+                  Gửi mail thử (Gmail API)
                 </Button>
                 <Button
                   icon={<LinkOutlined />}
                   loading={gcalLoading}
                   onClick={handleConnectGcal}
                 >
-                  Đổi tài khoản Google
+                  Kết nối lại / Đổi Gmail
                 </Button>
                 <Popconfirm
                   title="Ngắt kết nối Google Calendar? Các sự kiện đã tạo trên lịch của bạn vẫn được giữ nguyên."

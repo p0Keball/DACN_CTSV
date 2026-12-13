@@ -201,3 +201,61 @@ test('googleCalendar.service ký/xác thực OAuth state và dựng sự kiện 
   assert.ok(doneEv.summary.startsWith('[Đã xong]'));
   assert.deepEqual(doneEv.reminders.overrides, []);
 });
+
+test('Hybrid Mail: đóng gói RFC-2822 MIME tiếng Việt + ưu tiên Gmail API, fallback SMTP (dry-run)', async () => {
+  process.env.MAIL_DRY_RUN = 'true';
+  process.env.GOOGLE_CLIENT_ID = 'test-client-id';
+  process.env.GOOGLE_CLIENT_SECRET = 'test-client-secret';
+  delete require.cache[require.resolve('../src/services/mail.service')];
+  delete require.cache[require.resolve('../src/services/googleCalendar.service')];
+  const mail = require('../src/services/mail.service');
+  const gcal = require('../src/services/googleCalendar.service');
+
+  // 1. OAuth URL phải xin đồng thời cả calendar.events và gmail.send
+  const authUrl = gcal.getAuthUrl(99);
+  assert.ok(authUrl.includes('calendar.events'));
+  assert.ok(authUrl.includes('gmail.send'));
+
+  // 2. Đóng gói MIME buffer tiếng Việt + file đính kèm
+  const raw = await mail.buildRawMimeMessage({
+    from: 'Trợ lý CTSV <ctsv@dlu.edu.vn>',
+    to: ['gvcn@dlu.edu.vn'],
+    cc: ['khoa@dlu.edu.vn'],
+    subject: '[THÔNG BÁO] - Kế hoạch họp lớp học kỳ 2',
+    html: '<p>Kính gửi Quý Thầy/Cô</p>',
+    attachments: [{ filename: 'danh-sach.txt', content: Buffer.from('MSSV,HoTen\n2312646,Khanh', 'utf8') }],
+  });
+  assert.ok(Buffer.isBuffer(raw) && raw.length > 100);
+  const mimeText = raw.toString('utf8');
+  assert.ok(mimeText.includes('To: gvcn@dlu.edu.vn'));
+  assert.ok(mimeText.includes('Cc: khoa@dlu.edu.vn'));
+  assert.ok(mimeText.includes('danh-sach.txt'));
+
+  // 3. Có gmailConfig -> ưu tiên Gmail REST API
+  const viaGmail = await mail.sendMailNow({
+    to: ['gvcn@dlu.edu.vn'],
+    subject: 'Test Gmail API',
+    html: '<p>Hi</p>',
+    gmailConfig: { email: 'troly@gmail.com', refreshToken: 'rt_dummy', from: 'Trợ lý CTSV' },
+    smtpConfig: { user: 'fallback@gmail.com', pass: 'app-pass' },
+  });
+  assert.equal(viaGmail.dryRun, true);
+  assert.equal(viaGmail.transport, 'gmail-api');
+  assert.ok(viaGmail.from.includes('troly@gmail.com'));
+
+  // 4. Không có gmailConfig -> fallback về SMTP
+  const viaSmtp = await mail.sendMailNow({
+    to: ['gvcn@dlu.edu.vn'],
+    subject: 'Test SMTP fallback',
+    html: '<p>Hi</p>',
+    smtpConfig: { user: 'fallback@gmail.com', pass: 'app-pass' },
+  });
+  assert.equal(viaSmtp.dryRun, true);
+  assert.equal(viaSmtp.transport, 'smtp');
+
+  // 5. Phân loại retry cho Gmail API HTTP status
+  assert.equal(mail.isTransientSmtpError({ response: { status: 429 } }), true);
+  assert.equal(mail.isTransientSmtpError({ response: { status: 503 } }), true);
+  assert.equal(mail.isTransientSmtpError({ response: { status: 403 } }), false);
+  assert.equal(mail.isTransientSmtpError({ response: { status: 401 } }), false);
+});

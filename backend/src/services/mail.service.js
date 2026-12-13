@@ -4,9 +4,12 @@
 // Tối ưu SMTP: Connection Pool (pool: true, rateLimit), cache transporter theo tài khoản,
 // hàng đợi giới hạn đồng thời (MailQueue) và tự động retry khi gặp lỗi SMTP tạm thời (4xx/mạng).
 const crypto = require('crypto');
+const axios = require('axios');
 const nodemailer = require('nodemailer');
 
 const DRY_RUN = String(process.env.MAIL_DRY_RUN || '').toLowerCase() === 'true';
+const GMAIL_UPLOAD_SEND_URL = 'https://www.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media';
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
 const SMTP_MAX_CONNECTIONS = Math.max(1, Number(process.env.SMTP_MAX_CONNECTIONS || 2));
 const SMTP_MAX_MESSAGES = Math.max(1, Number(process.env.SMTP_MAX_MESSAGES || 50));
@@ -135,6 +138,9 @@ if (typeof idleSweepTimer.unref === 'function') idleSweepTimer.unref();
 // lỗi 5xx (535 sai mật khẩu, 550 sai địa chỉ) trả lỗi ngay không retry.
 function isTransientSmtpError(err) {
   if (!err) return false;
+  const httpStatus = Number(err.response?.status || err.status);
+  if (httpStatus === 429 || (httpStatus >= 500 && httpStatus < 600)) return true;
+  if (httpStatus >= 400 && httpStatus < 500) return false;
   const rc = Number(err.responseCode);
   if (rc >= 400 && rc < 500) return true;
   if (rc >= 500 && rc < 600) return false;
@@ -231,22 +237,114 @@ const mailQueue = createMailQueue({
   retryBaseMs: MAIL_RETRY_BASE_MS,
 });
 
-async function sendMailNow({ to, cc, subject, html, attachments, smtpConfig }) {
-  const hasCustom = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
-  const from = hasCustom
-    ? (smtpConfig.from ? `${smtpConfig.from} <${smtpConfig.user}>` : smtpConfig.user)
-    : (process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@localhost');
-  const atts = Array.isArray(attachments) && attachments.length ? attachments : undefined;
-  if (DRY_RUN) {
-    console.log(`[MAIL-DRY-RUN] from=${from} to=${(to || []).join(',')} cc=${(cc || []).join(',')} subject=${subject} attachments=${atts ? atts.length : 0}`);
-    return { dryRun: true, messageId: 'dry-run', from };
+// Đóng gói email (UTF-8 tiếng Việt, HTML, To/Cc, file đính kèm) thành Buffer chuẩn RFC-2822 (message/rfc822)
+// bằng chính streamTransport tích hợp sẵn trong nodemailer (không cần cài thêm thư viện).
+async function buildRawMimeMessage({ from, to, cc, subject, html, attachments }) {
+  const compiler = nodemailer.createTransport({
+    streamTransport: true,
+    newline: 'unix',
+    buffer: true,
+  });
+  const info = await compiler.sendMail({
+    from,
+    to,
+    cc: cc && cc.length ? cc : undefined,
+    subject,
+    html,
+    attachments: Array.isArray(attachments) && attachments.length ? attachments : undefined,
+  });
+  return info.message;
+}
+
+async function fetchGmailAccessToken(refreshToken) {
+  const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  if (!clientId || !clientSecret) {
+    const e = new Error('Chưa cấu hình GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET ở backend (.env)');
+    e.status = 400;
+    throw e;
   }
-  if (!hasCustom && (!process.env.SMTP_USER || !process.env.SMTP_PASS)) {
-    const e = new Error('Chưa cấu hình SMTP cá nhân (trong Cài đặt) hoặc SMTP mặc định ở backend (.env)');
+  const body = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: refreshToken,
+    grant_type: 'refresh_token',
+  });
+  const res = await axios.post(GOOGLE_TOKEN_URL, body.toString(), {
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    timeout: 15_000,
+  });
+  return res.data.access_token;
+}
+
+// Gửi email qua Gmail REST API (HTTPS cổng 443) — vượt tường lửa chặn cổng SMTP trên Render Free.
+async function sendViaGmailApi({ to, cc, subject, html, attachments, gmailConfig }) {
+  const from = gmailConfig.from
+    ? `${gmailConfig.from} <${gmailConfig.email}>`
+    : gmailConfig.email;
+  const rawBuffer = await buildRawMimeMessage({ from, to, cc, subject, html, attachments });
+  try {
+    const accessToken = gmailConfig.accessToken || await fetchGmailAccessToken(gmailConfig.refreshToken);
+    const res = await axios.post(GMAIL_UPLOAD_SEND_URL, rawBuffer, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'message/rfc822',
+      },
+      maxBodyLength: 36 * 1024 * 1024,
+      maxContentLength: 36 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    return { messageId: res.data?.id || 'gmail-api', from, transport: 'gmail-api' };
+  } catch (err) {
+    const status = err.response?.status;
+    const gMsg = String(err.response?.data?.error?.message || err.response?.data?.error_description || err.message || '');
+    if (status === 403 && /insufficient|scope/i.test(gMsg)) {
+      const e = new Error('Tài khoản Google chưa cấp quyền gửi email (gmail.send) — hãy vào Cài đặt → tab Google bấm "Đổi / Kết nối lại tài khoản Google" 1 lần nữa.');
+      e.status = 400;
+      throw e;
+    }
+    if (status === 403 && /has not been used|disabled/i.test(gMsg)) {
+      const e = new Error('Chưa bật Gmail API trên Google Cloud Console — hãy tìm "Gmail API" và bấm Enable.');
+      e.status = 400;
+      throw e;
+    }
+    if (status === 400 && /invalid_grant/i.test(gMsg)) {
+      const e = new Error('Phiên kết nối Google đã hết hạn hoặc bị thu hồi — hãy vào Cài đặt → tab Google kết nối lại.');
+      e.status = 400;
+      throw e;
+    }
+    throw err;
+  }
+}
+
+async function sendMailNow({ to, cc, subject, html, attachments, smtpConfig, gmailConfig }) {
+  const hasGmail = !!(gmailConfig && gmailConfig.refreshToken && gmailConfig.email);
+  const hasCustomSmtp = !!(smtpConfig && smtpConfig.user && smtpConfig.pass);
+  const from = hasGmail
+    ? (gmailConfig.from ? `${gmailConfig.from} <${gmailConfig.email}>` : gmailConfig.email)
+    : hasCustomSmtp
+      ? (smtpConfig.from ? `${smtpConfig.from} <${smtpConfig.user}>` : smtpConfig.user)
+      : (process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@localhost');
+  const atts = Array.isArray(attachments) && attachments.length ? attachments : undefined;
+  const transport = hasGmail ? 'gmail-api' : 'smtp';
+
+  if (DRY_RUN) {
+    console.log(`[MAIL-DRY-RUN] via=${transport} from=${from} to=${(to || []).join(',')} cc=${(cc || []).join(',')} subject=${subject} attachments=${atts ? atts.length : 0}`);
+    return { dryRun: true, messageId: 'dry-run', from, transport };
+  }
+
+  // Ưu tiên 1: Gmail REST API (HTTPS 443 — chạy ổn định trên Render Free, không bị chặn port 587/465)
+  if (hasGmail) {
+    return sendViaGmailApi({ to, cc, subject, html, attachments: atts, gmailConfig });
+  }
+
+  // Ưu tiên 2 (Fallback): SMTP Pool (dùng tốt trên Local / VPS / Render trả phí)
+  if (!hasCustomSmtp && (!process.env.SMTP_USER || !process.env.SMTP_PASS)) {
+    const e = new Error('Chưa kết nối Google (Gmail API) và cũng chưa cấu hình SMTP cá nhân / hệ thống.');
     e.status = 500;
     throw e;
   }
-  const transporter = getPooledTransporter(hasCustom ? smtpConfig : null);
+  const transporter = getPooledTransporter(hasCustomSmtp ? smtpConfig : null);
   const info = await transporter.sendMail({
     from,
     to,
@@ -255,7 +353,7 @@ async function sendMailNow({ to, cc, subject, html, attachments, smtpConfig }) {
     html,
     attachments: atts,
   });
-  return { messageId: info.messageId, from };
+  return { messageId: info.messageId, from, transport: 'smtp' };
 }
 
 // Mặc định sendMail đi qua mailQueue (kiểm soát concurrency + retry lỗi SMTP tạm thời)
@@ -297,6 +395,8 @@ const overdueHtml = (task) => `
 module.exports = {
   sendMail,
   sendMailNow,
+  sendViaGmailApi,
+  buildRawMimeMessage,
   verifySmtp,
   reminderHtml,
   overdueHtml,
