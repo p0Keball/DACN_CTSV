@@ -30,7 +30,7 @@ Xây dựng website số hóa quy trình làm việc của công tác sinh viên
 ### 1. Lấy code
 
 ```bash
-git clone <URL_REPO> DACN_CTSV
+git clone https://github.com/p0Keball/DACN_CTSV.git
 cd DACN_CTSV
 ```
 
