@@ -287,6 +287,7 @@ app.get('/api/google-calendar/status', async (req, res) => {
     const cfg = gcal.getConfig();
     let creds = null;
     let syncedCount = 0;
+    let ruleState = { rules: gcal.DEFAULT_REMINDER_RULES, isCustom: false };
     try {
       creds = await gcal.getUserCalendarCreds(pool, req.user.id);
       const cnt = await pool.query(
@@ -297,6 +298,11 @@ app.get('/api/google-calendar/status', async (req, res) => {
     } catch {
       // Bảng chưa chạy migration google-calendar vẫn trả trạng thái an toàn
     }
+    try {
+      ruleState = await gcal.getUserReminderRules(pool, req.user.id);
+    } catch {
+      // Cột google_reminder_rules chưa chạy migration -> dùng mặc định
+    }
     res.json({
       success: true,
       data: {
@@ -306,10 +312,31 @@ app.get('/api/google-calendar/status', async (req, res) => {
         connected_at: creds?.connectedAt || null,
         synced_count: syncedCount,
         redirect_uri: cfg.redirectUri,
+        reminder_rules: ruleState.rules,
+        has_custom_rules: ruleState.isCustom,
       },
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.put('/api/google-calendar/reminder-rules', async (req, res) => {
+  try {
+    const reset = req.body?.reset === true;
+    const saved = await gcal.saveUserReminderRules(pool, req.user.id, reset ? null : req.body?.rules);
+    res.json({
+      success: true,
+      message: reset
+        ? 'Đã khôi phục mốc nhắc mặc định'
+        : 'Đã lưu cấu hình mốc nhắc Google Calendar',
+      data: {
+        reminder_rules: saved.rules,
+        has_custom_rules: saved.isCustom,
+      },
+    });
+  } catch (err) {
+    res.status(err.status || 400).json({ success: false, message: err.message });
   }
 });
 

@@ -259,3 +259,78 @@ test('Hybrid Mail: đóng gói RFC-2822 MIME tiếng Việt + ưu tiên Gmail AP
   assert.equal(mail.isTransientSmtpError({ response: { status: 403 } }), false);
   assert.equal(mail.isTransientSmtpError({ response: { status: 401 } }), false);
 });
+
+test('googleCalendar.service tùy chỉnh số ngày/giờ và số lần nhắc theo mức ưu tiên', () => {
+  delete require.cache[require.resolve('../src/services/googleCalendar.service')];
+  const gcal = require('../src/services/googleCalendar.service');
+
+  // 1. Validate & chuẩn hóa: khử trùng 1 ngày vs 24 giờ, sắp xếp giảm dần theo số phút
+  const normalized = gcal.validateAndNormalizeReminderRules({
+    'Cao': [
+      { value: 2, unit: 'hours' },
+      { value: 1, unit: 'days' },
+      { value: 24, unit: 'hours' },
+      { value: 5, unit: 'days' },
+    ],
+    'Bình thường': [
+      { value: 6, unit: 'hours' },
+    ],
+    'Thấp': [],
+  });
+  assert.deepEqual(normalized['Cao'], [
+    { value: 5, unit: 'days' },
+    { value: 1, unit: 'days' },
+    { value: 2, unit: 'hours' },
+  ]);
+  assert.deepEqual(normalized['Bình thường'], [{ value: 6, unit: 'hours' }]);
+  assert.deepEqual(normalized['Thấp'], []);
+
+  // 2. Từ chối các trường hợp không hợp lệ (status 400)
+  assert.throws(
+    () => gcal.validateAndNormalizeReminderRules({
+      'Cao': Array.from({ length: 6 }, (_, i) => ({ value: i + 1, unit: 'hours' })),
+    }),
+    (err) => err.status === 400
+  );
+  assert.throws(
+    () => gcal.validateAndNormalizeReminderRules({ 'Cao': [{ value: 0, unit: 'days' }] }),
+    (err) => err.status === 400
+  );
+  assert.throws(
+    () => gcal.validateAndNormalizeReminderRules({ 'Cao': [{ value: 29, unit: 'days' }] }),
+    (err) => err.status === 400
+  );
+  assert.throws(
+    () => gcal.validateAndNormalizeReminderRules({ 'Cao': [{ value: 673, unit: 'hours' }] }),
+    (err) => err.status === 400
+  );
+  assert.throws(
+    () => gcal.validateAndNormalizeReminderRules({ 'Cao': [{ value: 10, unit: 'minutes' }] }),
+    (err) => err.status === 400
+  );
+
+  // 3. buildCalendarEvent áp dụng đúng reminderRules tùy chỉnh (kể cả 0 mốc nhắc)
+  const customHigh = gcal.buildCalendarEvent(
+    { id: 20, title: 'Nộp báo cáo', status: 'Đã gửi', priority: 'Cao', deadline: '2026-12-25T10:00:00Z' },
+    { reminderRules: normalized }
+  );
+  assert.deepEqual(customHigh.reminders.overrides.map((o) => o.minutes), [7200, 1440, 120]);
+
+  const customNormal = gcal.buildCalendarEvent(
+    { id: 21, title: 'Thông báo thường', status: 'Đã gửi', priority: 'Bình thường', deadline: '2026-12-25T10:00:00Z' },
+    { reminderRules: normalized }
+  );
+  assert.deepEqual(customNormal.reminders.overrides.map((o) => o.minutes), [360]);
+
+  const customLow = gcal.buildCalendarEvent(
+    { id: 22, title: 'Việc ưu tiên thấp', status: 'Đã gửi', priority: 'Thấp', deadline: '2026-12-25T10:00:00Z' },
+    { reminderRules: normalized }
+  );
+  assert.deepEqual(customLow.reminders.overrides, []);
+
+  // 4. Không truyền reminderRules vẫn giữ hành vi mặc định cũ
+  const fallbackNormal = gcal.buildCalendarEvent(
+    { id: 23, title: 'Mặc định', status: 'Đã gửi', priority: 'Bình thường', remind_before_days: 2, deadline: '2026-12-25T10:00:00Z' }
+  );
+  assert.deepEqual(fallbackNormal.reminders.overrides.map((o) => o.minutes), [2880, 120]);
+});

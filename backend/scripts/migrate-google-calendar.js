@@ -11,6 +11,7 @@ const pool = require('../src/config/db');
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_refresh_token_enc TEXT`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_calendar_id VARCHAR(255) DEFAULT 'primary'`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_connected_at TIMESTAMP`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_reminder_rules JSONB`);
     console.log('[migrate-google-calendar] 1/2 OK: users Google Calendar columns');
 
     await pool.query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS google_event_id VARCHAR(255)`);

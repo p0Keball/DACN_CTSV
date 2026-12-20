@@ -1,19 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Card, Tabs, Form, Input, Button, Table, Tag, Space, Modal, Select,
+  Card, Tabs, Form, Input, InputNumber, Button, Table, Tag, Space, Modal, Select,
   Popconfirm, Typography, Alert, message,
 } from 'antd';
 import {
   LockOutlined, UserAddOutlined, EditOutlined, DeleteOutlined,
   SafetyOutlined, TeamOutlined, MailOutlined, CalendarOutlined,
-  SyncOutlined, LinkOutlined, DisconnectOutlined,
+  SyncOutlined, LinkOutlined, DisconnectOutlined, PlusOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   changePassword, getMe, getMySmtp, saveMySmtp, testMySmtp,
-  getGoogleCalendarStatus, getGoogleCalendarAuthUrl, syncGoogleCalendarAll, disconnectGoogleCalendar,
+  getGoogleCalendarStatus, saveGoogleCalendarReminderRules,
+  getGoogleCalendarAuthUrl, syncGoogleCalendarAll, disconnectGoogleCalendar,
   getUsers, addUser, updateUser, deleteUser,
+} from '../services/api';
+import type {
+  CalendarReminderItem,
+  CalendarReminderPriority,
+  CalendarReminderRules,
+  CalendarReminderUnit,
 } from '../services/api';
 
 const { Title, Text } = Typography;
@@ -31,6 +38,33 @@ const ROLE_OPTIONS = [
 ];
 
 const roleLabel = (role?: string) => (role === 'admin' ? 'Quản trị viên' : 'Trợ lý CTSV');
+
+const MAX_CALENDAR_REMINDERS = 5;
+const DEFAULT_CALENDAR_RULES: CalendarReminderRules = {
+  'Cao': [
+    { value: 3, unit: 'days' },
+    { value: 1, unit: 'days' },
+    { value: 2, unit: 'hours' },
+  ],
+  'Bình thường': [
+    { value: 1, unit: 'days' },
+    { value: 2, unit: 'hours' },
+  ],
+  'Thấp': [
+    { value: 1, unit: 'days' },
+  ],
+};
+const PRIORITY_RULE_META: Array<{ key: CalendarReminderPriority; label: string; tagColor: string; colorDesc: string }> = [
+  { key: 'Cao', label: 'Ưu tiên Cao', tagColor: 'red', colorDesc: 'Màu Đỏ' },
+  { key: 'Bình thường', label: 'Bình thường', tagColor: 'green', colorDesc: 'Màu Xanh lá' },
+  { key: 'Thấp', label: 'Ưu tiên Thấp', tagColor: 'default', colorDesc: 'Màu Xám' },
+];
+
+const cloneRules = (src: CalendarReminderRules): CalendarReminderRules => ({
+  'Cao': src['Cao'].map((x) => ({ ...x })),
+  'Bình thường': src['Bình thường'].map((x) => ({ ...x })),
+  'Thấp': src['Thấp'].map((x) => ({ ...x })),
+});
 
 const SettingsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -58,6 +92,9 @@ const SettingsPage: React.FC = () => {
   });
   const [gcalLoading, setGcalLoading] = useState(false);
   const [gcalSyncing, setGcalSyncing] = useState(false);
+  const [reminderRules, setReminderRules] = useState<CalendarReminderRules>(() => cloneRules(DEFAULT_CALENDAR_RULES));
+  const [hasCustomRules, setHasCustomRules] = useState(false);
+  const [rulesSaving, setRulesSaving] = useState(false);
 
   // Tab 1: Email gửi cá nhân (SMTP)
   const [smtpForm] = Form.useForm();
@@ -96,7 +133,11 @@ const SettingsPage: React.FC = () => {
   const loadGcalStatus = useCallback(async () => {
     try {
       const res = await getGoogleCalendarStatus();
-      if (res.success && res.data) setGcalInfo(res.data);
+      if (res.success && res.data) {
+        setGcalInfo(res.data);
+        if (res.data.reminder_rules) setReminderRules(cloneRules(res.data.reminder_rules));
+        setHasCustomRules(Boolean(res.data.has_custom_rules));
+      }
     } catch {
       // bỏ qua
     }
@@ -126,7 +167,11 @@ const SettingsPage: React.FC = () => {
       .catch(() => undefined);
     getGoogleCalendarStatus()
       .then((res) => {
-        if (res.success && res.data) setGcalInfo(res.data);
+        if (res.success && res.data) {
+          setGcalInfo(res.data);
+          if (res.data.reminder_rules) setReminderRules(cloneRules(res.data.reminder_rules));
+          setHasCustomRules(Boolean(res.data.has_custom_rules));
+        }
       })
       .catch(() => undefined);
   }, [smtpForm]);
@@ -137,7 +182,11 @@ const SettingsPage: React.FC = () => {
       message.success('Đã kết nối Google Calendar thành công!');
       getGoogleCalendarStatus()
         .then((res) => {
-          if (res.success && res.data) setGcalInfo(res.data);
+          if (res.success && res.data) {
+            setGcalInfo(res.data);
+            if (res.data.reminder_rules) setReminderRules(cloneRules(res.data.reminder_rules));
+            setHasCustomRules(Boolean(res.data.has_custom_rules));
+          }
         })
         .catch(() => undefined);
       setSearchParams({ tab: 'calendar' }, { replace: true });
@@ -195,6 +244,75 @@ const SettingsPage: React.FC = () => {
       message.error('Không ngắt được kết nối Google Calendar');
     } finally {
       setGcalLoading(false);
+    }
+  };
+
+  const updateRuleItem = (priority: CalendarReminderPriority, idx: number, patch: Partial<CalendarReminderItem>) => {
+    setReminderRules((prev) => ({
+      ...prev,
+      [priority]: prev[priority].map((item, i) => {
+        if (i !== idx) return item;
+        const nextUnit: CalendarReminderUnit = patch.unit ?? item.unit;
+        const maxVal = nextUnit === 'days' ? 28 : 672;
+        const rawVal = patch.value !== undefined ? patch.value : item.value;
+        const nextVal = Math.min(maxVal, Math.max(1, Math.trunc(rawVal || 1)));
+        return { value: nextVal, unit: nextUnit };
+      }),
+    }));
+  };
+
+  const addRuleItem = (priority: CalendarReminderPriority) => {
+    setReminderRules((prev) => {
+      if (prev[priority].length >= MAX_CALENDAR_REMINDERS) return prev;
+      return {
+        ...prev,
+        [priority]: [...prev[priority], { value: 1, unit: 'hours' }],
+      };
+    });
+  };
+
+  const removeRuleItem = (priority: CalendarReminderPriority, idx: number) => {
+    setReminderRules((prev) => ({
+      ...prev,
+      [priority]: prev[priority].filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleSaveReminderRules = async () => {
+    setRulesSaving(true);
+    try {
+      const res = await saveGoogleCalendarReminderRules({ rules: reminderRules });
+      if (res.success && res.data) {
+        setReminderRules(cloneRules(res.data.reminder_rules));
+        setHasCustomRules(Boolean(res.data.has_custom_rules));
+        message.success('Đã lưu mốc nhắc! Bấm "Đồng bộ lịch ngay" để cập nhật các công việc đã lên lịch trước đó.');
+      } else {
+        message.error(res.message || 'Không lưu được cấu hình nhắc hạn');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Không lưu được cấu hình nhắc hạn');
+    } finally {
+      setRulesSaving(false);
+    }
+  };
+
+  const handleResetReminderRules = async () => {
+    setRulesSaving(true);
+    try {
+      const res = await saveGoogleCalendarReminderRules({ reset: true });
+      if (res.success && res.data) {
+        setReminderRules(cloneRules(res.data.reminder_rules));
+        setHasCustomRules(false);
+        message.success('Đã khôi phục mốc nhắc mặc định');
+      } else {
+        message.error(res.message || 'Không khôi phục được mặc định');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      message.error(msg || 'Không khôi phục được mặc định');
+    } finally {
+      setRulesSaving(false);
     }
   };
 
@@ -547,18 +665,105 @@ const SettingsPage: React.FC = () => {
             )}
           </Space>
 
-          <Card size="small" title="Quy tắc đồng bộ & thông báo trên điện thoại">
+          <Card size="small" title="Quy tắc đồng bộ & thông báo trên điện thoại" style={{ marginBottom: 16 }}>
             <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
-              <li><strong>Chỉ đồng bộ:</strong> Công việc ở trạng thái <Tag color="blue">Đã gửi</Tag> có hạn chót (bỏ qua <strong>Nháp</strong> để tránh làm rác lịch).</li>
-              <li><strong>Tự động cập nhật:</strong> Sửa hạn chót/tiêu đề → cập nhật tức thì; đánh dấu <Tag color="green">Kết thúc</Tag> → đổi thành <code>[Đã xong]</code> & tắt chuông; xóa việc → tự xóa sự kiện trên lịch.</li>
-              <li><strong>Mốc nhắc & Màu sắc:</strong>
-                <ul style={{ marginTop: 4 }}>
-                  <li><Tag color="red">Ưu tiên Cao</Tag> — màu Đỏ, nhắc trước <strong>3 ngày</strong>, <strong>1 ngày</strong> và <strong>2 giờ</strong>.</li>
-                  <li><Tag color="green">Bình thường</Tag> — màu Xanh lá, nhắc theo số ngày nhắc hạn đã chọn + <strong>2 giờ</strong> trước hạn.</li>
-                  <li><Tag color="default">Ưu tiên Thấp</Tag> — màu Xám, nhắc trước <strong>1 ngày</strong>.</li>
-                </ul>
-              </li>
+              <li><strong>Chỉ đồng bộ:</strong> Công việc ở trạng thái <Tag color="blue">Đã gửi</Tag> có hạn chót (bỏ qua <strong>Nháp</strong> và thông báo không có deadline).</li>
+              <li><strong>Tự động cập nhật:</strong> Sửa hạn chót/tiêu đề → cập nhật tức thì; đánh dấu <Tag color="green">Kết thúc</Tag> → đổi thành <code>[Đã xong]</code> &amp; tắt chuông; xóa việc → tự xóa sự kiện trên lịch.</li>
+              <li><strong>Giới hạn Google Calendar:</strong> Tối đa <strong>5 lần nhắc</strong> cho mỗi mức ưu tiên, nhắc sớm nhất là <strong>28 ngày</strong> (hoặc <strong>672 giờ</strong>) trước hạn.</li>
             </ul>
+          </Card>
+
+          <Card
+            size="small"
+            title={
+              <Space size={8}>
+                <span>Tùy chỉnh mốc nhắc trên điện thoại theo mức ưu tiên</span>
+                <Tag color={hasCustomRules ? 'processing' : 'default'}>
+                  {hasCustomRules ? 'Tùy chỉnh' : 'Mặc định'}
+                </Tag>
+              </Space>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {PRIORITY_RULE_META.map(({ key, label, tagColor, colorDesc }) => {
+                const list = reminderRules[key] || [];
+                return (
+                  <div
+                    key={key}
+                    style={{
+                      border: '1px solid var(--ant-color-border-secondary, #f0f0f0)',
+                      borderRadius: 8,
+                      padding: 12,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+                      <Space size={8}>
+                        <Tag color={tagColor} style={{ margin: 0 }}>{label}</Tag>
+                        <Text type="secondary" style={{ fontSize: 12 }}>{colorDesc} • {list.length} / {MAX_CALENDAR_REMINDERS} lần nhắc</Text>
+                      </Space>
+                      <Button
+                        size="small"
+                        icon={<PlusOutlined />}
+                        disabled={list.length >= MAX_CALENDAR_REMINDERS}
+                        onClick={() => addRuleItem(key)}
+                      >
+                        Thêm mốc nhắc
+                      </Button>
+                    </div>
+                    {list.length === 0 ? (
+                      <Text type="secondary" style={{ fontSize: 12, fontStyle: 'italic' }}>
+                        Không đổ chuông (chỉ hiện sự kiện trên lịch)
+                      </Text>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {list.map((item, idx) => (
+                          <Space key={`${key}-${idx}`} size={8} wrap>
+                            <Text style={{ fontSize: 13 }}>Nhắc trước</Text>
+                            <InputNumber
+                              min={1}
+                              max={item.unit === 'days' ? 28 : 672}
+                              precision={0}
+                              value={item.value}
+                              style={{ width: 90 }}
+                              onChange={(v) => updateRuleItem(key, idx, { value: Number(v || 1) })}
+                            />
+                            <Select<CalendarReminderUnit>
+                              value={item.unit}
+                              style={{ width: 95 }}
+                              onChange={(u) => updateRuleItem(key, idx, { unit: u })}
+                              options={[
+                                { value: 'days', label: 'Ngày' },
+                                { value: 'hours', label: 'Giờ' },
+                              ]}
+                            />
+                            <Button
+                              type="text"
+                              danger
+                              size="small"
+                              icon={<DeleteOutlined />}
+                              title="Xóa mốc nhắc này"
+                              onClick={() => removeRuleItem(key, idx)}
+                            />
+                          </Space>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              <Space wrap>
+                <Button type="primary" loading={rulesSaving} onClick={handleSaveReminderRules}>
+                  Lưu cấu hình nhắc hạn
+                </Button>
+                <Popconfirm
+                  title="Khôi phục toàn bộ mốc nhắc về mặc định (Cao: 3 ngày/1 ngày/2 giờ, Bình thường: 1 ngày/2 giờ, Thấp: 1 ngày)?"
+                  onConfirm={handleResetReminderRules}
+                >
+                  <Button loading={rulesSaving}>Khôi phục mặc định</Button>
+                </Popconfirm>
+              </Space>
+            </div>
           </Card>
         </div>
       ),

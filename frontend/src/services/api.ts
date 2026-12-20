@@ -55,8 +55,18 @@ export const testMySmtp = async (to?: string) =>
   (await axios.post(`${API_BASE_URL}/auth/smtp/test`, { to })).data;
 
 // Tích hợp Google Calendar (OAuth 2.0 — nhận thông báo công việc qua điện thoại)
+export type CalendarReminderUnit = 'days' | 'hours';
+export interface CalendarReminderItem {
+  value: number;
+  unit: CalendarReminderUnit;
+}
+export type CalendarReminderPriority = 'Cao' | 'Bình thường' | 'Thấp';
+export type CalendarReminderRules = Record<CalendarReminderPriority, CalendarReminderItem[]>;
+
 export const getGoogleCalendarStatus = async () =>
   (await axios.get(`${API_BASE_URL}/google-calendar/status`)).data;
+export const saveGoogleCalendarReminderRules = async (data: { rules?: CalendarReminderRules; reset?: boolean }) =>
+  (await axios.put(`${API_BASE_URL}/google-calendar/reminder-rules`, data)).data;
 export const getGoogleCalendarAuthUrl = async () =>
   (await axios.get(`${API_BASE_URL}/google-calendar/auth-url`)).data;
 export const syncGoogleCalendarAll = async () =>

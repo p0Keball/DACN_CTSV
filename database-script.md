@@ -261,6 +261,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS google_email VARCHAR(150);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS google_refresh_token_enc TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS google_calendar_id VARCHAR(255) DEFAULT 'primary';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS google_connected_at TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_reminder_rules JSONB;
 
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS google_event_id VARCHAR(255);
 ```

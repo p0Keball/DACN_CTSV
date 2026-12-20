@@ -17,6 +17,136 @@ const SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
 ].join(' ');
 
+const PRIORITIES = ['Cao', 'Bình thường', 'Thấp'];
+const MAX_REMINDERS_PER_PRIORITY = 5; // giới hạn cứng của Google Calendar API
+const MAX_REMINDER_MINUTES = 28 * 24 * 60; // 40320 phút = 28 ngày = 672 giờ
+
+const DEFAULT_REMINDER_RULES = {
+  'Cao': [
+    { value: 3, unit: 'days' },
+    { value: 1, unit: 'days' },
+    { value: 2, unit: 'hours' },
+  ],
+  'Bình thường': [
+    { value: 1, unit: 'days' },
+    { value: 2, unit: 'hours' },
+  ],
+  'Thấp': [
+    { value: 1, unit: 'days' },
+  ],
+};
+
+function cloneDefaultReminderRules() {
+  return {
+    'Cao': DEFAULT_REMINDER_RULES['Cao'].map((x) => ({ ...x })),
+    'Bình thường': DEFAULT_REMINDER_RULES['Bình thường'].map((x) => ({ ...x })),
+    'Thấp': DEFAULT_REMINDER_RULES['Thấp'].map((x) => ({ ...x })),
+  };
+}
+
+function itemToMinutes(item) {
+  if (!item || typeof item !== 'object') return NaN;
+  const val = Number(item.value);
+  if (!Number.isInteger(val) || val < 1) return NaN;
+  if (item.unit === 'days') return val * 1440;
+  if (item.unit === 'hours') return val * 60;
+  return NaN;
+}
+
+function validateAndNormalizeReminderRules(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    const err = new Error('Cấu hình mốc nhắc không hợp lệ');
+    err.status = 400;
+    throw err;
+  }
+  const out = {};
+  for (const p of PRIORITIES) {
+    const rawList = input[p] === undefined ? DEFAULT_REMINDER_RULES[p] : input[p];
+    if (!Array.isArray(rawList)) {
+      const err = new Error(`Danh sách mốc nhắc cho mức "${p}" phải là mảng`);
+      err.status = 400;
+      throw err;
+    }
+    if (rawList.length > MAX_REMINDERS_PER_PRIORITY) {
+      const err = new Error(`Mức "${p}" chỉ hỗ trợ tối đa ${MAX_REMINDERS_PER_PRIORITY} lần nhắc (giới hạn của Google Calendar)`);
+      err.status = 400;
+      throw err;
+    }
+    const seen = new Set();
+    const normalized = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object' || (item.unit !== 'days' && item.unit !== 'hours')) {
+        const err = new Error(`Đơn vị nhắc của mức "${p}" phải là "days" (ngày) hoặc "hours" (giờ)`);
+        err.status = 400;
+        throw err;
+      }
+      const value = Number(item.value);
+      if (!Number.isInteger(value) || value < 1) {
+        const err = new Error(`Giá trị nhắc trước của mức "${p}" phải là số nguyên dương`);
+        err.status = 400;
+        throw err;
+      }
+      const minutes = itemToMinutes({ value, unit: item.unit });
+      if (minutes < 1 || minutes > MAX_REMINDER_MINUTES) {
+        const maxLabel = item.unit === 'days' ? '28 ngày' : '672 giờ';
+        const err = new Error(`Mốc nhắc của mức "${p}" không được vượt quá ${maxLabel} (giới hạn của Google Calendar)`);
+        err.status = 400;
+        throw err;
+      }
+      if (!seen.has(minutes)) {
+        seen.add(minutes);
+        normalized.push({ value, unit: item.unit, _minutes: minutes });
+      }
+    }
+    normalized.sort((a, b) => b._minutes - a._minutes);
+    out[p] = normalized.map(({ value, unit }) => ({ value, unit }));
+  }
+  return out;
+}
+
+function normalizeReminderRules(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return cloneDefaultReminderRules();
+  }
+  const out = {};
+  for (const p of PRIORITIES) {
+    const rawList = raw[p];
+    if (!Array.isArray(rawList)) {
+      out[p] = DEFAULT_REMINDER_RULES[p].map((x) => ({ ...x }));
+      continue;
+    }
+    const seen = new Set();
+    const items = [];
+    for (const item of rawList) {
+      const minutes = itemToMinutes(item);
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_REMINDER_MINUTES) continue;
+      if (seen.has(minutes)) continue;
+      seen.add(minutes);
+      items.push({ value: Number(item.value), unit: item.unit, _minutes: minutes });
+    }
+    items.sort((a, b) => b._minutes - a._minutes);
+    out[p] = items.slice(0, MAX_REMINDERS_PER_PRIORITY).map(({ value, unit }) => ({ value, unit }));
+  }
+  return out;
+}
+
+function rulesToOverrides(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const seen = new Set();
+  const minutesList = [];
+  for (const item of entries) {
+    const minutes = itemToMinutes(item);
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_REMINDER_MINUTES) continue;
+    if (seen.has(minutes)) continue;
+    seen.add(minutes);
+    minutesList.push(minutes);
+  }
+  return minutesList
+    .sort((a, b) => b - a)
+    .slice(0, MAX_REMINDERS_PER_PRIORITY)
+    .map((minutes) => ({ method: 'popup', minutes }));
+}
+
 const getConfig = () => {
   const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
@@ -139,7 +269,7 @@ async function revokeRefreshToken(refreshToken) {
 // Dựng payload sự kiện Google Calendar theo quy tắc nghiệp vụ CTSV:
 // - Chỉ đồng bộ 'Đã gửi' có deadline (và cập nhật '[Đã xong]' nếu 'Kết thúc' đã có google_event_id).
 // - Nháp hoặc không có deadline -> trả null (không tạo sự kiện gây rác lịch điện thoại).
-function buildCalendarEvent(task, { frontendUrl = '', studentCount = 0, recipientCount = 0 } = {}) {
+function buildCalendarEvent(task, { frontendUrl = '', studentCount = 0, recipientCount = 0, reminderRules = null } = {}) {
   if (!task || !task.deadline) return null;
   if (task.status === 'Nháp') return null;
   if (task.status === 'Kết thúc' && !task.google_event_id) return null;
@@ -165,7 +295,10 @@ function buildCalendarEvent(task, { frontendUrl = '', studentCount = 0, recipien
   // Mốc nhắc trên điện thoại (phút trước sự kiện)
   let overrides = [];
   if (!isDone) {
-    if (priority === 'Cao') {
+    if (reminderRules !== null && reminderRules !== undefined) {
+      const rules = normalizeReminderRules(reminderRules);
+      overrides = rulesToOverrides(rules[priority] || rules['Bình thường']);
+    } else if (priority === 'Cao') {
       overrides = [
         { method: 'popup', minutes: 3 * 24 * 60 }, // 3 ngày
         { method: 'popup', minutes: 24 * 60 },     // 1 ngày
@@ -209,21 +342,57 @@ function buildCalendarEvent(task, { frontendUrl = '', studentCount = 0, recipien
 
 async function getUserCalendarCreds(pool, userId) {
   if (!userId) return null;
-  const r = await pool.query(
-    `SELECT google_email, google_refresh_token_enc, google_calendar_id, google_connected_at
-     FROM users WHERE id = $1`,
-    [userId]
-  );
+  let r;
+  try {
+    r = await pool.query(
+      `SELECT google_email, google_refresh_token_enc, google_calendar_id, google_connected_at, google_reminder_rules
+       FROM users WHERE id = $1`,
+      [userId]
+    );
+  } catch {
+    r = await pool.query(
+      `SELECT google_email, google_refresh_token_enc, google_calendar_id, google_connected_at
+       FROM users WHERE id = $1`,
+      [userId]
+    );
+  }
   const row = r.rows[0];
   if (!row || !row.google_refresh_token_enc) return null;
   const refreshToken = decryptSecret(row.google_refresh_token_enc);
   if (!refreshToken) return null;
+  const hasCustomRules = Boolean(row.google_reminder_rules);
   return {
     email: row.google_email || '',
     refreshToken,
     calendarId: row.google_calendar_id || 'primary',
     connectedAt: row.google_connected_at,
+    reminderRules: normalizeReminderRules(row.google_reminder_rules),
+    hasCustomRules,
   };
+}
+
+async function getUserReminderRules(pool, userId) {
+  if (!userId) return { rules: cloneDefaultReminderRules(), isCustom: false };
+  try {
+    const r = await pool.query(`SELECT google_reminder_rules FROM users WHERE id = $1`, [userId]);
+    const raw = r.rows[0]?.google_reminder_rules;
+    return { rules: normalizeReminderRules(raw), isCustom: Boolean(raw) };
+  } catch {
+    return { rules: cloneDefaultReminderRules(), isCustom: false };
+  }
+}
+
+async function saveUserReminderRules(pool, userId, rulesOrNull) {
+  if (rulesOrNull === null) {
+    await pool.query(`UPDATE users SET google_reminder_rules = NULL WHERE id = $1`, [userId]);
+    return { rules: cloneDefaultReminderRules(), isCustom: false };
+  }
+  const normalized = validateAndNormalizeReminderRules(rulesOrNull);
+  await pool.query(
+    `UPDATE users SET google_reminder_rules = $1::jsonb WHERE id = $2`,
+    [JSON.stringify(normalized), userId]
+  );
+  return { rules: normalized, isCustom: true };
 }
 
 async function saveUserCalendarTokens(pool, userId, { email, refreshToken, calendarId = 'primary' }) {
@@ -291,6 +460,7 @@ async function syncTaskToCalendar(pool, taskId, userId) {
     frontendUrl: cfg.frontendUrl,
     studentCount: Number(stRes.rows[0]?.n || 0),
     recipientCount: Number(rcRes.rows[0]?.n || 0),
+    reminderRules: creds.hasCustomRules ? creds.reminderRules : null,
   });
 
   // Nếu không đủ điều kiện lên lịch (vd bị xóa deadline hoặc về Nháp) nhưng trước đó đã tạo -> xóa sự kiện cũ
@@ -337,8 +507,16 @@ module.exports = {
   exchangeCodeForTokens,
   getAccessTokenFromRefresh,
   fetchGoogleEmail,
+  DEFAULT_REMINDER_RULES,
+  MAX_REMINDERS_PER_PRIORITY,
+  MAX_REMINDER_MINUTES,
+  validateAndNormalizeReminderRules,
+  normalizeReminderRules,
+  rulesToOverrides,
   buildCalendarEvent,
   getUserCalendarCreds,
+  getUserReminderRules,
+  saveUserReminderRules,
   saveUserCalendarTokens,
   clearUserCalendarTokens,
   deleteCalendarEvent,
