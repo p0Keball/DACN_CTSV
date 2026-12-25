@@ -48,8 +48,8 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   const searchKeyword = searchParams.get('search')?.toLowerCase() || '';
   const filterHk = searchParams.get('hk') || '';
   const filterYear = searchParams.get('year') || '';
-  // Deep-link từ Lịch / Hồ sơ SV / Thông báo: ?taskId=... → tự mở Drawer chi tiết
-  const taskIdParam = searchParams.get('taskId');
+  // Deep-link từ Lịch / Hồ sơ SV / Thông báo / Google Calendar: ?taskId=... (tương thích ngược ?openTask=...)
+  const taskIdParam = searchParams.get('taskId') || searchParams.get('openTask');
   const autoOpened = useRef<string | null>(null);
   const fetchedForDeepLink = useRef<string | null>(null);
 
@@ -227,12 +227,13 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
     })();
   }, [taskIdParam, tasks, openAssignDrawer]);
 
-  // Đóng Drawer thì gỡ taskId khỏi URL để bấm lại link đó vẫn mở được
+  // Đóng Drawer thì gỡ taskId/openTask khỏi URL để bấm lại link đó vẫn mở được
   const closeAssignDrawer = () => {
     setIsAssignVisible(false);
     if (taskIdParam) {
       const sp = new URLSearchParams(location.search);
       sp.delete('taskId');
+      sp.delete('openTask');
       const search = sp.toString();
       navigate({ pathname: location.pathname, search: search ? `?${search}` : '' }, { replace: true });
     }
@@ -353,7 +354,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
   return (
     <div>
       <Card style={{ borderRadius: '8px', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-        <Space size={[6, 8]} wrap style={{ marginBottom: 16 }}>
+        <Space className="ctsv-task-toolbar" size={[6, 8]} wrap style={{ marginBottom: 16 }}>
           <Button type="primary" icon={<PlusOutlined />} onClick={onNew}>
             Soạn công việc
           </Button>
@@ -507,7 +508,7 @@ const Tasks: React.FC<TasksListProps> = ({ onNew, onEdit, onDeleted, refreshToke
                     )}
                     <Descriptions.Item label="Nội dung email">
                       {currentAssignTask?.content
-                        ? <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(currentAssignTask.content) }} />
+                        ? <div className="ctsv-task-drawer-content" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(currentAssignTask.content) }} />
                         : 'Không có mô tả'}
                     </Descriptions.Item>
                   </Descriptions>

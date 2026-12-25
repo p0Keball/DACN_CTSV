@@ -35,3 +35,150 @@ body.dark-mode {
   --text-strong: #f0f0f0;
   background-color: #0a0a0a;
 }
+
+/* ============================================================================
+ * TỐI ƯU GIAO DIỆN ĐIỆN THOẠI (<= 768px)
+ * Toàn bộ quy tắc nằm trong @media (max-width: 768px) — KHÔNG ảnh hưởng PC.
+ * ============================================================================ */
+@media (max-width: 768px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  .ctsv-main-content {
+    padding: 12px 10px !important;
+  }
+
+  /* Card gọn gàng trên màn hình nhỏ */
+  .ant-card .ant-card-head {
+    padding: 0 12px;
+    min-height: 44px;
+  }
+  .ant-card .ant-card-body {
+    padding: 12px;
+  }
+
+  /* Mọi bảng AntD cuộn ngang mượt thay vì bóp méo cột */
+  .ant-table-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ant-table-wrapper .ant-table-content {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ant-table-wrapper .ant-table-thead > tr > th,
+  .ant-table-wrapper .ant-table-tbody > tr > td {
+    padding: 8px 8px !important;
+    font-size: 13px;
+  }
+
+  /* Drawer chi tiết công việc / hoạt động hiển thị trọn chiều ngang điện thoại
+     (trừ Drawer menu điều hướng bên trái giữ 260px) */
+  .ant-drawer:not(.ctsv-mobile-nav-drawer) .ant-drawer-content-wrapper {
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+  .ant-drawer .ant-drawer-header {
+    padding: 12px 14px;
+  }
+  .ant-drawer .ant-drawer-title {
+    font-size: 15px;
+    line-height: 1.35;
+  }
+  .ant-drawer .ant-drawer-body {
+    padding: 12px;
+  }
+
+  /* Modal vừa khít màn hình điện thoại */
+  .ant-modal {
+    max-width: calc(100vw - 16px) !important;
+    margin: 12px auto !important;
+  }
+  .ant-modal .ant-modal-content {
+    padding: 14px;
+  }
+
+  /* Descriptions trong Drawer công việc không bị tràn ngang */
+  .ant-descriptions-bordered .ant-descriptions-item-label {
+    width: 108px;
+    padding: 8px !important;
+    font-size: 12.5px;
+    word-break: break-word;
+  }
+  .ant-descriptions-bordered .ant-descriptions-item-content {
+    padding: 8px !important;
+    font-size: 13px;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .ctsv-task-drawer-content {
+    max-width: calc(100vw - 148px);
+    overflow-x: auto;
+    word-break: break-word;
+  }
+  .ctsv-task-drawer-content table {
+    max-width: 100%;
+    font-size: 12px;
+  }
+  .ctsv-task-drawer-content img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  /* Thanh lọc trang Công việc xếp gọn 2 cột / full width dễ chạm */
+  .ctsv-task-toolbar {
+    width: 100%;
+  }
+  .ctsv-task-toolbar > .ant-space-item {
+    flex: 1 1 calc(50% - 6px);
+    min-width: 140px;
+  }
+  .ctsv-task-toolbar > .ant-space-item:first-child {
+    flex: 1 1 100%;
+  }
+  .ctsv-task-toolbar .ant-btn-primary,
+  .ctsv-task-toolbar .ant-input-group-wrapper,
+  .ctsv-task-toolbar .ant-select,
+  .ctsv-task-toolbar .ant-picker,
+  .ctsv-task-toolbar .ant-space-compact {
+    width: 100% !important;
+  }
+
+  /* Trang đăng nhập gọn gàng để thấy ngay ô nhập khi mở từ link Calendar */
+  .ctsv-login-wrap {
+    padding: 12px 4px !important;
+  }
+  .ctsv-login-brand {
+    padding: 20px 18px !important;
+    gap: 10px !important;
+  }
+  .ctsv-login-brand h2.ant-typography {
+    font-size: 20px !important;
+  }
+  .ctsv-login-features {
+    display: none !important;
+  }
+  .ctsv-login-form {
+    padding: 20px 18px !important;
+  }
+
+  /* Modal danh bạ 2 cột -> xếp 1 cột dọc trên điện thoại */
+  .ctsv-dir-grid {
+    grid-template-columns: 1fr !important;
+    gap: 16px !important;
+  }
+
+  /* Tiêu đề trang vừa vặn trên màn nhỏ */
+  h2 {
+    font-size: 18px !important;
+  }
+
+  /* Tabs cuộn ngang gọn trên điện thoại */
+  .ant-tabs .ant-tabs-tab {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}

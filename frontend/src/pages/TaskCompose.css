@@ -193,3 +193,25 @@
     min-height: 280px;
   }
 }
+
+@media (max-width: 768px) {
+  .tc-source-fields {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .tc-source-fields > .ant-form-item {
+    margin-bottom: 12px;
+  }
+
+  .tc-tiptap {
+    min-height: 220px;
+    padding: 10px;
+    font-size: 14px;
+  }
+
+  .tc-assign-preview-scroll {
+    max-height: 180px;
+    -webkit-overflow-scrolling: touch;
+  }
+}

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Card, Form, Input, Button, message, Typography } from 'antd';
 import { LockOutlined, UserOutlined, ReadOutlined, MailOutlined, TeamOutlined, FileTextOutlined } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { login, setAuthToken } from '../services/api';
 
 const { Title, Text } = Typography;
@@ -11,6 +11,7 @@ const { Title, Text } = Typography;
 const LoginPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleFinish = async (values: { username: string; password: string }) => {
     setLoading(true);
@@ -22,7 +23,9 @@ const LoginPage: React.FC = () => {
       localStorage.setItem('ctsv_role', res.data.role || 'admin');
       setAuthToken(res.data.token);
       message.success(`Chào mừng ${res.data.username}!`);
-      navigate('/');
+      const from = (location.state as { from?: string } | null)?.from;
+      const safeTarget = from && from.startsWith('/') && !from.startsWith('/dang-nhap') ? from : '/';
+      navigate(safeTarget, { replace: true });
     } catch (e) {
       // Hiện đúng message backend (vd "Sai tên đăng nhập hoặc mật khẩu") thay vì
       // "Request failed with status code 401" của axios.
@@ -32,13 +35,14 @@ const LoginPage: React.FC = () => {
   };
 
   return (
-    <div style={{ display: 'flex', justifyContent: 'center', padding: '48px 16px' }}>
+    <div className="ctsv-login-wrap" style={{ display: 'flex', justifyContent: 'center', padding: '48px 16px' }}>
       <Card
         style={{ width: '100%', maxWidth: 880, borderRadius: 16, overflow: 'hidden' }}
         styles={{ body: { padding: 0, display: 'flex', flexWrap: 'wrap' } }}
       >
         {/* Nửa trái: thương hiệu */}
         <div
+          className="ctsv-login-brand"
           style={{
             flex: '1 1 340px',
             background: 'linear-gradient(135deg, #237804 0%, #135200 100%)',
@@ -57,7 +61,7 @@ const LoginPage: React.FC = () => {
           <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 16 }}>
             Số hóa quy trình công tác sinh viên — Khoa Công nghệ Thông tin, Trường Đại học Đà Lạt
           </Text>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8, fontSize: 15 }}>
+          <div className="ctsv-login-features" style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8, fontSize: 15 }}>
             <span><MailOutlined /> Soạn & gửi email công việc</span>
             <span><TeamOutlined /> Phân công, điểm danh sinh viên</span>
             <span><FileTextOutlined /> Báo cáo, rèn luyện, hồ sơ tập trung</span>
@@ -65,7 +69,7 @@ const LoginPage: React.FC = () => {
         </div>
 
         {/* Nửa phải: form */}
-        <div style={{ flex: '1 1 340px', padding: '48px 40px' }}>
+        <div className="ctsv-login-form" style={{ flex: '1 1 340px', padding: '48px 40px' }}>
           <Title level={3} style={{ marginBottom: 4 }}>Đăng nhập</Title>
           <Text type="secondary" style={{ fontSize: 15 }}>Dành cho trợ lý công tác sinh viên (quản trị viên)</Text>
           <Form layout="vertical" onFinish={handleFinish} style={{ marginTop: 28 }}>

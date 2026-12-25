@@ -52,16 +52,17 @@ const PageContent: React.FC = () => {
   // tab soạn + nháp không mất. Route /cong-viec chỉ giữ chỗ.
   const onTasks = location.pathname === '/cong-viec';
   const loggedIn = !!localStorage.getItem('ctsv_token');
-  // Gói 7: chưa đăng nhập → chỉ được ở trang đăng nhập
+  // Gói 7: chưa đăng nhập → chỉ được ở trang đăng nhập (giữ lại đích đến để mở thẳng sau khi đăng nhập, vd link từ Google Calendar)
   if (!loggedIn && location.pathname !== '/dang-nhap') {
+    const target = `${location.pathname}${location.search || ''}`;
     return (
-      <Content style={{ padding: '24px', background: 'var(--surface-layout)', display: 'flex', justifyContent: 'center' }}>
-        <Navigate to="/dang-nhap" replace />
+      <Content className="ctsv-main-content" style={{ padding: '24px', background: 'var(--surface-layout)', display: 'flex', justifyContent: 'center' }}>
+        <Navigate to="/dang-nhap" replace state={{ from: target }} />
       </Content>
     );
   }
   return (
-    <Content style={{
+    <Content className="ctsv-main-content" style={{
       padding: '24px',
       background: 'var(--surface-layout)',
       display: 'flex',

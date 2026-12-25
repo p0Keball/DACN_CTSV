@@ -250,7 +250,7 @@ const DirectoryModal: React.FC<DirectoryModalProps> = (props) => {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
+      <div className="ctsv-dir-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
         <div>
           {sectionHeader('Giảng viên', teachers.length, teacherKeys)}
           {teachers.map(t => {

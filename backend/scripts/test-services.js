@@ -182,7 +182,7 @@ test('googleCalendar.service ký/xác thực OAuth state và dựng sự kiện 
   assert.equal(highEv.colorId, '11');
   assert.ok(highEv.summary.startsWith('[CTSV - Cao]'));
   assert.deepEqual(highEv.reminders.overrides.map((o) => o.minutes), [4320, 1440, 120]);
-  assert.ok(highEv.description.includes('openTask=10'));
+  assert.ok(highEv.description.includes('taskId=10'));
   assert.ok(highEv.description.includes('Số sinh viên phân công: 25'));
 
   // 4. Bình thường (remind_before_days=2) -> màu Xanh lá ('10') + [2 ngày, 2 giờ]
@@ -200,6 +200,26 @@ test('googleCalendar.service ký/xác thực OAuth state và dựng sự kiện 
   assert.equal(doneEv.colorId, '8');
   assert.ok(doneEv.summary.startsWith('[Đã xong]'));
   assert.deepEqual(doneEv.reminders.overrides, []);
+
+  // 6. resolveFrontendUrl luôn ưu tiên domain công khai (Vercel) thay vì localhost
+  const oldFront = process.env.FRONTEND_URL;
+  const oldCors = process.env.CORS_ORIGIN;
+  try {
+    process.env.FRONTEND_URL = 'http://localhost:5173';
+    process.env.CORS_ORIGIN = 'http://localhost:5173,https://tro-ly-ctsv.vercel.app';
+    assert.equal(gcal.resolveFrontendUrl(), 'https://tro-ly-ctsv.vercel.app');
+    assert.equal(gcal.resolveFrontendUrl('https://custom.vercel.app'), 'https://custom.vercel.app');
+
+    process.env.FRONTEND_URL = 'https://prod-ctsv.vercel.app/';
+    assert.equal(gcal.resolveFrontendUrl('https://other.vercel.app'), 'https://prod-ctsv.vercel.app');
+
+    process.env.FRONTEND_URL = 'http://localhost:5173';
+    process.env.CORS_ORIGIN = 'http://localhost:5173';
+    assert.equal(gcal.resolveFrontendUrl(), 'http://localhost:5173');
+  } finally {
+    if (oldFront === undefined) delete process.env.FRONTEND_URL; else process.env.FRONTEND_URL = oldFront;
+    if (oldCors === undefined) delete process.env.CORS_ORIGIN; else process.env.CORS_ORIGIN = oldCors;
+  }
 });
 
 test('Hybrid Mail: đóng gói RFC-2822 MIME tiếng Việt + ưu tiên Gmail API, fallback SMTP (dry-run)', async () => {

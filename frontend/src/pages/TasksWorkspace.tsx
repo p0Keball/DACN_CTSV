@@ -172,7 +172,8 @@ const TasksWorkspace: React.FC<{ active: boolean }> = ({ active }) => {
   useEffect(() => { activeKeyRef.current = activeKey; }, [activeKey]);
   const deepLinkHandled = useRef('');
   useEffect(() => {
-    const taskIdParam = new URLSearchParams(location.search).get('taskId');
+    const sp = new URLSearchParams(location.search);
+    const taskIdParam = sp.get('taskId') || sp.get('openTask');
     if (!taskIdParam) { if (deepLinkHandled.current) deepLinkHandled.current = ''; return; }
     if (!active || deepLinkHandled.current === taskIdParam) return;
     deepLinkHandled.current = taskIdParam;

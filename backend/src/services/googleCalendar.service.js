@@ -147,19 +147,45 @@ function rulesToOverrides(entries) {
     .map((minutes) => ({ method: 'popup', minutes }));
 }
 
-const getConfig = () => {
+function normalizeOriginUrl(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/\s]+/i.test(s)) return '';
+  return s;
+}
+
+function isLocalhostUrl(url) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(String(url || '').trim());
+}
+
+// Ưu tiên URL công khai (Vercel) để link trong Google Calendar mở được trên điện thoại:
+// 1. FRONTEND_URL nếu là domain công khai (không phải localhost)
+// 2. Origin thực tế của trình duyệt đang gọi API nếu là domain công khai
+// 3. Domain công khai đầu tiên trong CORS_ORIGIN
+// 4. Fallback về FRONTEND_URL / CORS_ORIGIN đầu tiên / localhost (môi trường dev thuần)
+function resolveFrontendUrl(requestOrigin = '') {
+  const envFrontend = normalizeOriginUrl(process.env.FRONTEND_URL);
+  const reqOrigin = normalizeOriginUrl(requestOrigin);
+  const corsList = String(process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map(normalizeOriginUrl)
+    .filter(Boolean);
+
+  if (envFrontend && !isLocalhostUrl(envFrontend)) return envFrontend;
+  if (reqOrigin && !isLocalhostUrl(reqOrigin)) return reqOrigin;
+  const publicCors = corsList.find((u) => !isLocalhostUrl(u));
+  if (publicCors) return publicCors;
+
+  return envFrontend || reqOrigin || corsList[0] || 'http://localhost:5173';
+}
+
+const getConfig = (requestOrigin = '') => {
   const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
   const port = process.env.PORT || 5000;
   const redirectUri = String(
     process.env.GOOGLE_REDIRECT_URI || `http://localhost:${port}/api/google-calendar/callback`
   ).trim();
-  const defaultFrontend = String(process.env.CORS_ORIGIN || 'http://localhost:5173')
-    .split(',')[0]
-    .trim();
-  const frontendUrl = String(process.env.FRONTEND_URL || defaultFrontend || 'http://localhost:5173')
-    .trim()
-    .replace(/\/+$/, '');
+  const frontendUrl = resolveFrontendUrl(requestOrigin);
   return {
     clientId,
     clientSecret,
@@ -171,8 +197,11 @@ const getConfig = () => {
 
 const stateSecret = () => String(process.env.JWT_SECRET || 'dev-secret-change-me');
 
-function createSignedState(userId, ttlMs = 10 * 60 * 1000) {
-  const payload = Buffer.from(JSON.stringify({ userId, exp: Date.now() + ttlMs })).toString('base64url');
+function createSignedState(userId, ttlMs = 10 * 60 * 1000, frontendUrl = '') {
+  const cleanFront = normalizeOriginUrl(frontendUrl);
+  const obj = { userId, exp: Date.now() + ttlMs };
+  if (cleanFront) obj.frontendUrl = cleanFront;
+  const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
   const sig = crypto.createHmac('sha256', stateSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
@@ -194,8 +223,8 @@ function verifySignedState(state) {
   }
 }
 
-function getAuthUrl(userId) {
-  const cfg = getConfig();
+function getAuthUrl(userId, requestOrigin = '') {
+  const cfg = getConfig(requestOrigin);
   if (!cfg.configured) {
     const err = new Error('Chưa cấu hình GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET ở backend (.env)');
     err.status = 400;
@@ -209,7 +238,7 @@ function getAuthUrl(userId) {
     access_type: 'offline',
     prompt: 'consent',
     include_granted_scopes: 'true',
-    state: createSignedState(userId),
+    state: createSignedState(userId, 10 * 60 * 1000, cfg.frontendUrl),
   });
   return `${GOOGLE_AUTH_URL}?${params.toString()}`;
 }
@@ -324,7 +353,7 @@ function buildCalendarEvent(task, { frontendUrl = '', studentCount = 0, recipien
   if (recipientCount > 0) lines.push(`Số người nhận email: ${recipientCount}`);
   if (studentCount > 0) lines.push(`Số sinh viên phân công: ${studentCount}`);
   if (frontendUrl && task.id) {
-    lines.push('', `Mở công việc trên Web CTSV: ${frontendUrl}/cong-viec?openTask=${task.id}`);
+    lines.push('', `Mở công việc trên Web CTSV: ${frontendUrl}/cong-viec?taskId=${task.id}`);
   }
 
   return {
@@ -441,8 +470,8 @@ async function deleteCalendarEvent(pool, userId, googleEventId) {
   }
 }
 
-async function syncTaskToCalendar(pool, taskId, userId) {
-  const cfg = getConfig();
+async function syncTaskToCalendar(pool, taskId, userId, { requestOrigin = '' } = {}) {
+  const cfg = getConfig(requestOrigin);
   if (!cfg.configured) return { synced: false, reason: 'not_configured' };
   const creds = await getUserCalendarCreds(pool, userId);
   if (!creds) return { synced: false, reason: 'not_connected' };
@@ -501,6 +530,8 @@ async function syncTaskToCalendar(pool, taskId, userId) {
 
 module.exports = {
   getConfig,
+  resolveFrontendUrl,
+  isLocalhostUrl,
   createSignedState,
   verifySignedState,
   getAuthUrl,

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Layout, Menu, Avatar, Space, Typography, Dropdown, Switch } from 'antd';
+import { Layout, Menu, Avatar, Space, Typography, Dropdown, Switch, Grid, Drawer, Button } from 'antd';
 import {
   DashboardOutlined,
   UnorderedListOutlined,
@@ -13,6 +13,7 @@ import {
   DownOutlined,
   MoonOutlined,
   SunOutlined,
+  MenuOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { getMe, logout } from '../services/api';
@@ -44,6 +45,10 @@ const Header: React.FC = () => {
   const loggedIn = !!localStorage.getItem('ctsv_token');
   // Chế độ tối: bật/tắt ngay trong menu tài khoản
   const [dark, setDark] = useState<boolean>(isDarkMode);
+  // Chỉ kích hoạt Drawer menu trên màn hình điện thoại (< 768px); PC giữ nguyên hoàn toàn
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const onChange = () => setDark(isDarkMode());
@@ -104,6 +109,7 @@ const Header: React.FC = () => {
   };
 
   return (
+    <>
     <AntHeader
       style={{
         position: 'sticky', // Giữ UI menu không bị kéo theo khi cuộn
@@ -111,59 +117,97 @@ const Header: React.FC = () => {
         zIndex: 1000,
         width: '100%',
         background: 'var(--surface-card)',
-        padding: '0 24px',
+        padding: isMobile ? '0 12px' : '0 24px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         borderBottom: '1px solid var(--surface-border)',
-        height: '64px',
+        height: isMobile ? '56px' : '64px',
       }}
     >
-      {/* Vùng bên trái: Logo và Menu */}
-      <div style={{ display: 'flex', alignItems: 'center', flex: 1, overflow: 'hidden' }}>
+      {/* Vùng bên trái: nút mở menu (chỉ hiện trên điện thoại), Logo và Menu ngang (PC) */}
+      <div style={{ display: 'flex', alignItems: 'center', flex: 1, overflow: 'hidden', minWidth: 0 }}>
+        {isMobile && loggedIn && (
+          <Button
+            type="text"
+            icon={<MenuOutlined style={{ fontSize: 18 }} />}
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Mở menu điều hướng"
+            style={{ marginRight: 6, padding: '4px 8px' }}
+          />
+        )}
 
         {/* Logo */}
         <div
           onClick={() => navigate('/')}
-          style={{ display: 'flex', alignItems: 'center', gap: '12px', marginRight: '32px', cursor: 'pointer' }}
+          style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '8px' : '12px', marginRight: isMobile ? '8px' : '32px', cursor: 'pointer', flexShrink: 0 }}
         >
           <div style={{ backgroundColor: '#237804', borderRadius: '8px', padding: '6px', display: 'flex' }}>
-            <ReadOutlined style={{ fontSize: '20px', color: '#ffffff' }} />
+            <ReadOutlined style={{ fontSize: isMobile ? '18px' : '20px', color: '#ffffff' }} />
           </div>
-          <div style={{ fontWeight: 'bold', fontSize: '13px', color: 'var(--text-strong)', lineHeight: '1.3' }}>
+          <div style={{ fontWeight: 'bold', fontSize: isMobile ? '12px' : '13px', color: 'var(--text-strong)', lineHeight: '1.3' }}>
             TRỢ LÝ<br />CTSV
           </div>
         </div>
 
-        {/* Menu ngang */}
-        <Menu
-          mode="horizontal"
-          selectedKeys={[selectedKey]}
-          onClick={(e) => navigate(e.key)}
-          items={menuItems}
-          style={{ borderBottom: 'none', flex: 1, minWidth: 0, lineHeight: '62px' }}
-        />
+        {/* Menu ngang (chỉ hiển thị trên PC/Tablet >= 768px) */}
+        {!isMobile && (
+          <Menu
+            mode="horizontal"
+            selectedKeys={[selectedKey]}
+            onClick={(e) => navigate(e.key)}
+            items={menuItems}
+            style={{ borderBottom: 'none', flex: 1, minWidth: 0, lineHeight: '62px' }}
+          />
+        )}
       </div>
 
       {/* Vùng bên phải: chuông thông báo + tài khoản (ẩn khi chưa đăng nhập) */}
       {loggedIn && (
-      <Space size="large" align="center" style={{ marginLeft: '16px' }}>
+      <Space size={isMobile ? 'middle' : 'large'} align="center" style={{ marginLeft: isMobile ? '8px' : '16px', flexShrink: 0 }}>
         <NotificationBell />
         <Dropdown menu={accountMenu} trigger={['click']} placement="bottomRight">
           <Space style={{ cursor: 'pointer' }}>
-            <Avatar icon={<UserOutlined />} style={{ backgroundColor: '#237804' }} />
-            <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '1.2' }}>
-              <Text strong>{username}</Text>
-              <Text type="secondary" style={{ fontSize: '12px' }}>
-                {role === 'admin' ? 'Quản trị viên' : 'Trợ lý CTSV'}
-              </Text>
-            </div>
+            <Avatar size={isMobile ? 'small' : 'default'} icon={<UserOutlined />} style={{ backgroundColor: '#237804' }} />
+            {!isMobile && (
+              <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '1.2' }}>
+                <Text strong>{username}</Text>
+                <Text type="secondary" style={{ fontSize: '12px' }}>
+                  {role === 'admin' ? 'Quản trị viên' : 'Trợ lý CTSV'}
+                </Text>
+              </div>
+            )}
             <DownOutlined style={{ fontSize: '12px', color: '#8c8c8c' }} />
           </Space>
         </Dropdown>
       </Space>
       )}
     </AntHeader>
+
+    {/* Drawer điều hướng chỉ dùng cho điện thoại (< 768px) */}
+    {isMobile && loggedIn && (
+      <Drawer
+        title="Trợ lý CTSV"
+        placement="left"
+        width={260}
+        rootClassName="ctsv-mobile-nav-drawer"
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        styles={{ body: { padding: '8px 0' } }}
+      >
+        <Menu
+          mode="inline"
+          selectedKeys={[selectedKey]}
+          onClick={(e) => {
+            navigate(e.key);
+            setMobileMenuOpen(false);
+          }}
+          items={menuItems}
+          style={{ borderRight: 'none' }}
+        />
+      </Drawer>
+    )}
+    </>
   );
 };
 

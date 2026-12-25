@@ -276,8 +276,8 @@ app.post('/api/auth/smtp/test', async (req, res) => {
 
 // === TÍCH HỢP GOOGLE CALENDAR & GMAIL API (OAuth 2.0) ===
 
-const syncCalendarSafe = (taskId, userId) => {
-  gcal.syncTaskToCalendar(pool, taskId, userId).catch((err) => {
+const syncCalendarSafe = (taskId, userId, requestOrigin = '') => {
+  gcal.syncTaskToCalendar(pool, taskId, userId, { requestOrigin }).catch((err) => {
     console.error(`[gcal] đồng bộ task #${taskId} lỗi:`, err.response?.data?.error?.message || err.message);
   });
 };
@@ -342,7 +342,7 @@ app.put('/api/google-calendar/reminder-rules', async (req, res) => {
 
 app.get('/api/google-calendar/auth-url', (req, res) => {
   try {
-    const url = gcal.getAuthUrl(req.user.id);
+    const url = gcal.getAuthUrl(req.user.id, req.headers.origin || '');
     res.json({ success: true, data: { url } });
   } catch (err) {
     res.status(err.status || 400).json({ success: false, message: err.message });
@@ -350,7 +350,9 @@ app.get('/api/google-calendar/auth-url', (req, res) => {
 });
 
 app.get('/api/google-calendar/callback', async (req, res) => {
-  const { frontendUrl } = gcal.getConfig();
+  const rawState = String(req.query.state || '');
+  const verifiedState = gcal.verifySignedState(rawState);
+  const frontendUrl = gcal.resolveFrontendUrl(verifiedState?.frontendUrl || '');
   const redirectError = (msg) =>
     res.redirect(`${frontendUrl}/cai-dat?tab=calendar&gcal=error&msg=${encodeURIComponent(msg)}`);
 
@@ -359,7 +361,7 @@ app.get('/api/google-calendar/callback', async (req, res) => {
       return redirectError(`Google từ chối cấp quyền: ${req.query.error}`);
     }
     const code = String(req.query.code || '');
-    const state = gcal.verifySignedState(String(req.query.state || ''));
+    const state = verifiedState;
     if (!code || !state?.userId) {
       return redirectError('Phiên kết nối Google Calendar không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.');
     }
@@ -405,9 +407,10 @@ app.post('/api/google-calendar/sync-all', async (req, res) => {
     let synced = 0;
     let skipped = 0;
     const errors = [];
+    const reqOrigin = req.headers.origin || '';
     for (const row of tasksRes.rows) {
       try {
-        const r = await gcal.syncTaskToCalendar(pool, row.id, req.user.id);
+        const r = await gcal.syncTaskToCalendar(pool, row.id, req.user.id, { requestOrigin: reqOrigin });
         if (r.synced) synced += 1;
         else skipped += 1;
       } catch (e) {
@@ -1033,7 +1036,7 @@ app.put('/api/tasks/:id', async (req, res) => {
       [title, content, deadline, priority, status, source, semester, task_type || null, ref_doc_number || null, ref_issue_date || null, remind_before_days ?? null, req.params.id, req.user.id]
     );
     if ((upd.rowCount ?? 0) === 0) return res.status(404).json({ success: false, message: 'Không tìm thấy công việc' });
-    syncCalendarSafe(req.params.id, req.user.id);
+    syncCalendarSafe(req.params.id, req.user.id, req.headers.origin || '');
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -1052,7 +1055,7 @@ app.put('/api/tasks/:id/status', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Công việc đang ở trạng thái Nháp (chưa gửi), không thể đánh dấu Kết thúc' });
     }
     await pool.query('UPDATE tasks SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND created_by = $3', [status, req.params.id, req.user.id]);
-    syncCalendarSafe(req.params.id, req.user.id);
+    syncCalendarSafe(req.params.id, req.user.id, req.headers.origin || '');
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -1411,7 +1414,7 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
     // Thông báo bình thường không có deadline -> gửi xong tự chuyển 'Kết thúc' luôn (không cần theo dõi hạn & không thêm Calendar)
     const finalStatus = task.deadline ? 'Đã gửi' : 'Kết thúc';
     await pool.query(`UPDATE tasks SET status=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2`, [finalStatus, taskId]);
-    syncCalendarSafe(taskId, req.user.id);
+    syncCalendarSafe(taskId, req.user.id, req.headers.origin || '');
     res.json({
       success: true,
       status: finalStatus,
