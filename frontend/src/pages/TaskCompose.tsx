@@ -984,7 +984,7 @@ const TaskCompose = forwardRef<TaskComposeHandle, TaskComposeProps>((props, ref)
     <>
       <Button block icon={<SaveOutlined />} loading={saving} onClick={handleSaveDraft}>Lưu</Button>
       <Checkbox checked={includeAssignments} onChange={e => setIncludeAssignments(e.target.checked)} style={{ marginLeft: 0, fontSize: 13 }}>
-        Kèm bảng phân công trong email
+        Kèm bảng phân công &amp; file Excel trong email
       </Checkbox>
       <Button block type="primary" icon={<SendOutlined />} loading={saving} onClick={handleSend}>Gửi</Button>
     </>

@@ -511,8 +511,8 @@ const SettingsPage: React.FC = () => {
               type="success"
               showIcon
               style={{ marginBottom: 14 }}
-              message={`Đang ưu tiên gửi mail bằng Gmail API (HTTPS 443): ${smtpInfo.gmail_api_email}`}
-              description="Tài khoản này đã kết nối Google OAuth nên hệ thống tự ưu tiên gửi email qua Gmail REST API (hoạt động ổn định cả trên Render Free, không cần App Password). Cấu hình SMTP bên dưới đóng vai trò dự phòng (Fallback) khi chạy Local / VPS."
+              message={`Đang ưu tiên gửi qua Gmail API: ${smtpInfo.gmail_api_email}`}
+              description="Cấu hình SMTP bên dưới chỉ dùng làm dự phòng."
             />
           )}
           <Alert
@@ -521,10 +521,10 @@ const SettingsPage: React.FC = () => {
             style={{ marginBottom: 16 }}
             message={
               smtpInfo.smtp_user && smtpInfo.has_smtp_pass
-                ? `SMTP dự phòng (App Password): ${smtpInfo.smtp_user}`
-                : `SMTP mặc định của hệ thống${smtpInfo.fallback_email ? ` (${smtpInfo.fallback_email})` : ' (chưa cấu hình)'}`
+                ? `SMTP dự phòng: ${smtpInfo.smtp_user}`
+                : `SMTP mặc định${smtpInfo.fallback_email ? `: ${smtpInfo.fallback_email}` : ' (chưa cấu hình)'}`
             }
-            description="Nếu chạy trên Render Free (bị chặn cổng SMTP 587/465), hãy qua tab 'Google (Calendar & Gmail)' bấm Kết nối Google 1 lần để gửi mail qua Gmail API (HTTPS 443). Ở máy Local/VPS vẫn dùng được SMTP cá nhân bình thường."
+            description="Trên Render Free nên kết nối Google ở tab bên cạnh để gửi qua Gmail API. Máy Local hoặc VPS vẫn dùng SMTP bình thường."
           />
           <Form form={smtpForm} layout="vertical" onFinish={handleSaveSmtp}>
             <Form.Item
@@ -592,10 +592,10 @@ const SettingsPage: React.FC = () => {
               message="Backend chưa cấu hình Google OAuth 2.0"
               description={
                 <div>
-                  <div>Để bật kết nối Google (Calendar + Gmail API), cần điền <code>GOOGLE_CLIENT_ID</code> và <code>GOOGLE_CLIENT_SECRET</code> trong <code>backend/.env</code> (lấy miễn phí từ Google Cloud Console).</div>
+                  <div>Cần điền <code>GOOGLE_CLIENT_ID</code> và <code>GOOGLE_CLIENT_SECRET</code> trong <code>backend/.env</code>.</div>
                   {gcalInfo.redirect_uri && (
-                    <div style={{ marginTop: 6 }}>
-                      Authorized Redirect URI cần khai báo: <code>{gcalInfo.redirect_uri}</code>
+                    <div style={{ marginTop: 4 }}>
+                      Redirect URI: <code>{gcalInfo.redirect_uri}</code>
                     </div>
                   )}
                 </div>
@@ -608,13 +608,13 @@ const SettingsPage: React.FC = () => {
               style={{ marginBottom: 16 }}
               message={
                 gcalInfo.connected
-                  ? `Đã kết nối Google: ${gcalInfo.google_email || 'Tài khoản Google'}`
+                  ? `Đã kết nối: ${gcalInfo.google_email || 'Tài khoản Google'}`
                   : 'Chưa kết nối tài khoản Google'
               }
               description={
                 gcalInfo.connected
-                  ? `Kết nối lúc ${gcalInfo.connected_at ? dayjs(gcalInfo.connected_at).format('DD/MM/YYYY HH:mm') : '—'} • Đang đồng bộ ${gcalInfo.synced_count} công việc lên lịch điện thoại và ưu tiên gửi email công việc qua Gmail API (HTTPS 443, không cần App Password).`
-                  : 'Kết nối tài khoản Google 1 lần để vừa nhận thông báo đẩy hạn chót trên điện thoại (Google Calendar), vừa gửi email công việc & nhắc hạn bằng Gmail API qua HTTPS 443 (chạy ổn định trên Render Free).'
+                  ? `Kết nối lúc ${gcalInfo.connected_at ? dayjs(gcalInfo.connected_at).format('DD/MM/YYYY HH:mm') : '—'} • Đã đồng bộ ${gcalInfo.synced_count} việc.`
+                  : 'Kết nối 1 lần để đồng bộ hạn chót lên Google Calendar và gửi email bằng Gmail API.'
               }
             />
           )}
@@ -664,14 +664,6 @@ const SettingsPage: React.FC = () => {
               </>
             )}
           </Space>
-
-          <Card size="small" title="Quy tắc đồng bộ & thông báo trên điện thoại" style={{ marginBottom: 16 }}>
-            <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
-              <li><strong>Chỉ đồng bộ:</strong> Công việc ở trạng thái <Tag color="blue">Đã gửi</Tag> có hạn chót (bỏ qua <strong>Nháp</strong> và thông báo không có deadline).</li>
-              <li><strong>Tự động cập nhật:</strong> Sửa hạn chót/tiêu đề → cập nhật tức thì; đánh dấu <Tag color="green">Kết thúc</Tag> → đổi thành <code>[Đã xong]</code> &amp; tắt chuông; xóa việc → tự xóa sự kiện trên lịch.</li>
-              <li><strong>Giới hạn Google Calendar:</strong> Tối đa <strong>5 lần nhắc</strong> cho mỗi mức ưu tiên, nhắc sớm nhất là <strong>28 ngày</strong> (hoặc <strong>672 giờ</strong>) trước hạn.</li>
-            </ul>
-          </Card>
 
           <Card
             size="small"

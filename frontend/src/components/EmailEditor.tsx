@@ -96,7 +96,7 @@ const buildPreviewDom = (rows: AssignmentPreviewRow[]): HTMLElement => {
   }
   const hint = document.createElement('div');
   hint.className = 'tc-assign-preview-note';
-  hint.textContent = 'Bảng xem trước';
+  hint.textContent = 'Bảng xem trước (tự đính kèm file Excel danh sách khi gửi)';
   wrap.appendChild(hint);
 
   return wrap;

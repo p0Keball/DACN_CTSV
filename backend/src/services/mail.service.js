@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 const axios = require('axios');
 const nodemailer = require('nodemailer');
+const XLSX = require('xlsx');
 
 const DRY_RUN = String(process.env.MAIL_DRY_RUN || '').toLowerCase() === 'true';
 const GMAIL_UPLOAD_SEND_URL = 'https://www.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media';
@@ -378,7 +379,54 @@ async function verifySmtp(smtpConfig) {
   }
 }
 
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// Dựng bảng HTML phân công SV (tối đa 50 dòng trong nội dung email) và LUÔN tạo file Excel
+// `phan-cong-sinh-vien.xlsx` đầy đủ bất cứ khi nào có ít nhất 1 sinh viên được phân công.
+function buildAssignmentEmailPayload(assignRows, baseHtml = '', { cap = 50, insertBeforeClosing } = {}) {
+  const rows = Array.isArray(assignRows) ? assignRows : [];
+  let html = baseHtml || '';
+  if (rows.length === 0) return { html, attachment: null };
+
+  const placeBlock = typeof insertBeforeClosing === 'function'
+    ? insertBeforeClosing
+    : (cur, blk) => cur + blk;
+
+  const shown = rows.slice(0, cap);
+  const hidden = rows.length - shown.length;
+  const fullName = (r) => `${r.first_name || ''} ${r.last_name || ''}`.trim();
+  const bodyRows = shown
+    .map((r) => `<tr><td>${esc(r.student_id)}</td><td>${esc(fullName(r))}</td><td>${esc(r.class_code || '')}</td></tr>`)
+    .join('');
+
+  const tableHtml = `\n<p><strong>Các sinh viên được phân công (${rows.length}):</strong></p>
+<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;font-size:13px;min-width:360px">
+<thead><tr style="background:#f0f0f0"><th align="left">MSSV</th><th align="left">Họ tên</th><th align="left">Lớp</th></tr></thead>
+<tbody>${bodyRows}</tbody>
+</table>`;
+  html = placeBlock(html, tableHtml);
+
+  if (hidden > 0) {
+    const note = `\n<p>… và ${hidden} sinh viên khác (xem file Excel đính kèm).</p>`;
+    html = placeBlock(html, note);
+  }
+
+  const data = rows.map((r) => ({
+    'MSSV': r.student_id,
+    'Họ tên': fullName(r),
+    'Lớp': r.class_code || '',
+  }));
+  const ws = XLSX.utils.json_to_sheet(data);
+  ws['!cols'] = [{ wch: 14 }, { wch: 30 }, { wch: 16 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'PhanCong');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+  return {
+    html,
+    attachment: { filename: 'phan-cong-sinh-vien.xlsx', content: buf },
+  };
+}
 
 const reminderHtml = (task) => `
 <p>Kính gửi quý thầy/cô,</p>
@@ -400,6 +448,7 @@ module.exports = {
   verifySmtp,
   reminderHtml,
   overdueHtml,
+  buildAssignmentEmailPayload,
   DRY_RUN,
   encryptSecret,
   decryptSecret,

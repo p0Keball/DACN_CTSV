@@ -334,3 +334,68 @@ test('googleCalendar.service tùy chỉnh số ngày/giờ và số lần nhắc
   );
   assert.deepEqual(fallbackNormal.reminders.overrides.map((o) => o.minutes), [2880, 120]);
 });
+
+test('buildAssignmentEmailPayload luôn đính kèm file Excel khi có phân công SV (cả <=50 và >50 SV, dry-run)', async () => {
+  process.env.MAIL_DRY_RUN = 'true';
+  delete require.cache[require.resolve('../src/services/mail.service')];
+  const mail = require('../src/services/mail.service');
+  const XLSX = require('xlsx');
+
+  // 1. Không có SV phân công -> không chèn bảng, không tạo file Excel
+  const empty = mail.buildAssignmentEmailPayload([], '<p>Nội dung</p>');
+  assert.equal(empty.html, '<p>Nội dung</p>');
+  assert.equal(empty.attachment, null);
+
+  // 2. Có 3 SV (<= 50) -> chèn bảng HTML đủ 3 dòng VÀ vẫn đính kèm file Excel 3 dòng
+  const smallRows = [
+    { student_id: '2312646', first_name: 'Trần Quốc', last_name: 'Khánh', class_code: 'CTK47A' },
+    { student_id: '2312637', first_name: 'Trần Gia', last_name: 'Huy', class_code: 'CTK47A' },
+    { student_id: '2312690', first_name: 'Nguyễn Nhất', last_name: 'Minh', class_code: 'CTK47B' },
+  ];
+  const small = mail.buildAssignmentEmailPayload(smallRows, '<p>Kính gửi</p>');
+  assert.ok(small.html.includes('Các sinh viên được phân công (3)'));
+  assert.ok(!small.html.includes('sinh viên khác'));
+  assert.ok(small.attachment && small.attachment.filename === 'phan-cong-sinh-vien.xlsx');
+  assert.ok(Buffer.isBuffer(small.attachment.content) && small.attachment.content.length > 0);
+
+  const wbSmall = XLSX.read(small.attachment.content, { type: 'buffer' });
+  const parsedSmall = XLSX.utils.sheet_to_json(wbSmall.Sheets['PhanCong']);
+  assert.equal(parsedSmall.length, 3);
+  assert.equal(parsedSmall[0]['MSSV'], '2312646');
+  assert.equal(parsedSmall[0]['Họ tên'], 'Trần Quốc Khánh');
+  assert.equal(parsedSmall[0]['Lớp'], 'CTK47A');
+
+  // 3. Có 65 SV (> 50) -> bảng HTML tối đa 50 dòng + ghi chú 15 SV khác + Excel đủ cả 65 dòng
+  const largeRows = Array.from({ length: 65 }, (_, i) => ({
+    student_id: `2310${String(i + 1).padStart(3, '0')}`,
+    first_name: 'Sinh viên',
+    last_name: `#${i + 1}`,
+    class_code: 'CTK47A',
+  }));
+  const large = mail.buildAssignmentEmailPayload(largeRows, '<p>Nội dung</p>');
+  assert.ok(large.html.includes('Các sinh viên được phân công (65)'));
+  assert.ok(large.html.includes('… và 15 sinh viên khác (xem file Excel đính kèm).'));
+  assert.ok(large.attachment && large.attachment.filename === 'phan-cong-sinh-vien.xlsx');
+
+  const wbLarge = XLSX.read(large.attachment.content, { type: 'buffer' });
+  const parsedLarge = XLSX.utils.sheet_to_json(wbLarge.Sheets['PhanCong']);
+  assert.equal(parsedLarge.length, 65);
+
+  // 4. Đóng gói MIME & sendMailNow dry-run với attachment Excel (không gửi mail thật)
+  const rawMime = await mail.buildRawMimeMessage({
+    from: 'ctsv@dlu.edu.vn',
+    to: ['gvcn@dlu.edu.vn'],
+    subject: 'Test đính kèm Excel phân công',
+    html: small.html,
+    attachments: [small.attachment],
+  });
+  assert.ok(rawMime.toString('utf8').includes('phan-cong-sinh-vien.xlsx'));
+
+  const dryRes = await mail.sendMailNow({
+    to: ['gvcn@dlu.edu.vn'],
+    subject: 'Test đính kèm Excel phân công',
+    html: small.html,
+    attachments: [small.attachment],
+  });
+  assert.equal(dryRes.dryRun, true);
+});

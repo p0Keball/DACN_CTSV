@@ -1322,7 +1322,7 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
       : [];
 
     const { smtpConfig, gmailConfig } = await getUserMailConfigs(req.user.id);
-    const { mailQueue, sendMailNow } = require('./services/mail.service');
+    const { mailQueue, sendMailNow, buildAssignmentEmailPayload } = require('./services/mail.service');
 
     // Đưa bước nạp buffer file + dựng Excel + gửi SMTP vào MailQueue để tại 1 thời điểm
     // chỉ có tối đa MAIL_QUEUE_CONCURRENCY (mặc định 2) yêu cầu giữ file trong RAM.
@@ -1337,37 +1337,17 @@ app.post('/api/tasks/:taskId/send', async (req, res) => {
         let attachBytes = 0;
         let mailHtml = task.content || '';
 
-        // Bảng phân công SV (checkbox "Kèm bảng phân công" — mặc định bật).
-        // ≤ 50 dòng: chỉ chèn bảng; > 50: chèn 50 dòng đầu + "… và N SV khác" + đính kèm Excel đầy đủ.
+        // Bảng phân công SV (checkbox "Kèm bảng phân công & file Excel" — mặc định bật).
+        // Bảng HTML chèn tối đa 50 dòng trong nội dung email; khi có phân công SV luôn đính kèm file Excel đầy đủ.
         if (assignRows.length > 0) {
-          const CAP = 50;
-          const shown = assignRows.slice(0, CAP);
-          const hidden = assignRows.length - shown.length;
-          const fullName = (r) => `${r.first_name || ''} ${r.last_name || ''}`.trim();
-          const bodyRows = shown
-            .map(r => `<tr><td>${escHtml(r.student_id)}</td><td>${escHtml(fullName(r))}</td><td>${escHtml(r.class_code || '')}</td></tr>`)
-            .join('');
-          const tableHtml = `\n<p><strong>Các sinh viên được phân công (${assignRows.length}):</strong></p>
-<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;font-size:13px;min-width:360px">
-<thead><tr style="background:#f0f0f0"><th align="left">MSSV</th><th align="left">Họ tên</th><th align="left">Lớp</th></tr></thead>
-<tbody>${bodyRows}</tbody>
-</table>`;
-          mailHtml = insertBeforeClosing(mailHtml, tableHtml);
-          if (hidden > 0) {
-            const note = `\n<p>… và ${hidden} sinh viên khác (xem file Excel đính kèm).</p>`;
-            mailHtml = insertBeforeClosing(mailHtml, note);
-            const data = assignRows.map(r => ({
-              'MSSV': r.student_id,
-              'Họ tên': fullName(r),
-              'Lớp': r.class_code || '',
-            }));
-            const ws = XLSX.utils.json_to_sheet(data);
-            ws['!cols'] = [{ wch: 14 }, { wch: 30 }, { wch: 16 }];
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, 'PhanCong');
-            const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-            attachBytes += buf.length;
-            mailAttachments.push({ filename: 'phan-cong-sinh-vien.xlsx', content: buf });
+          const built = buildAssignmentEmailPayload(assignRows, mailHtml, {
+            cap: 50,
+            insertBeforeClosing,
+          });
+          mailHtml = built.html;
+          if (built.attachment) {
+            attachBytes += built.attachment.content.length;
+            mailAttachments.push(built.attachment);
           }
         }
 
